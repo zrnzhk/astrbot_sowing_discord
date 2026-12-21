@@ -1,9 +1,59 @@
 {
+  "local_onebot_groups": {
+    "description": "源 QQ 群列表 (OneBot v11)",
+    "type": "list",
+    "hint": "填写需要搬运内容的源 QQ 群号（支持纯群号如 123456 或完整 UMO 如 qq_napcat:GroupMessage:123456）",
+    "default": []
+  },
+  "target_groups": {
+    "description": "目标自动搬史群列表",
+    "type": "list",
+    "hint": "推荐填写完整 unified_msg_origin（如 qq_napcat:GroupMessage:123456 或 qq_official:GroupMessage:<group_openid>），也支持直接填 OneBot 纯群号或 QQ 官方机器人 group_openid。",
+    "default": []
+  },
+  "delivery_mode": {
+    "description": "自动搬运模式",
+    "type": "string",
+    "hint": "schedule=固定间隔定时搬运（推荐，不判死群、不要求群内先发言、不因无人接话锁死）；ambient=原有五态「读空气」冷场破冰模式",
+    "options": ["schedule", "ambient"],
+    "default": "schedule"
+  },
+  "schedule_interval_sec": {
+    "description": "定时搬运间隔 (秒)",
+    "type": "int",
+    "hint": "delivery_mode 为 schedule 时生效。默认 1800 秒（30 分钟），最小 10 秒。",
+    "default": 1800
+  },
+  "local_capture_mode": {
+    "description": "本地 QQ 源群采集模式",
+    "type": "string",
+    "hint": "latest=无需贴表情/贴标签，直接取源群最近一条有效消息（实时监听+定时拉取历史双保险）；emoji_like=原有贴表情净计数达标采集模式",
+    "options": ["latest", "emoji_like"],
+    "default": "latest"
+  },
+  "source_group_silent": {
+    "description": "源群绝对禁言（只采集不发言）",
+    "type": "bool",
+    "hint": "默认开启。在所有配置的源 QQ 群内彻底禁止机器人发言（同时拦截本插件回复、定时投递、其他插件及 AstrBot AI 对话），只做静默消息采集。",
+    "default": true
+  },
+  "local_skip_stickers": {
+    "description": "过滤 QQ 表情包（动画表情）",
+    "type": "bool",
+    "hint": "默认开启。自动跳过收藏表情包、动画表情（sub_type != 0）、贴纸、斗图及商城表情，不将其当作搬运内容。",
+    "default": true
+  },
+  "local_media_only": {
+    "description": "仅搬运图片与合并转发",
+    "type": "bool",
+    "hint": "开启后忽略源群中的纯文字水群消息，仅采集包含正常图片或合并转发聊天记录的消息。",
+    "default": false
+  },
   "official_hub_enabled": {
     "description": "启用官方公益 Hub",
     "type": "bool",
-    "hint": "默认开启，无需 Bot 加入任何公共 QQ 群即可直连官方公益内容库",
-    "default": true
+    "hint": "仅搬运本地 QQ 源群时保持关闭；如需从官方公益内容库拉取可设为开启。",
+    "default": false
   },
   "official_hub_url": {
     "description": "官方 Hub 地址",
@@ -35,23 +85,11 @@
     "hint": "填写 RSS/Atom 订阅 URL，插件使用纯标准库自动解析图文条目",
     "default": []
   },
-  "local_onebot_groups": {
-    "description": "本地事件驱动源群列表 (仅 OneBot v11)",
-    "type": "list",
-    "hint": "可选，仅限 aiocqhttp 适配器。被动监听 group_msg_emoji_like 贴表情事件单次采集，无轮询；QQ 官方机器人无需配置此项，直接使用官方 Hub / RSS 或 /投稿 即可",
-    "default": []
-  },
   "local_emoji_threshold": {
     "description": "本地源群贴表情采集阈值",
     "type": "int",
-    "hint": "单条消息净贴表情数达到该阈值时触发单次 get_msg 采集入库",
+    "hint": "仅在 local_capture_mode=emoji_like 时生效。单条消息净贴表情数达到该阈值时触发单次 get_msg 采集入库",
     "default": 3
-  },
-  "target_groups": {
-    "description": "目标自动搬史群列表",
-    "type": "list",
-    "hint": "推荐填写完整 unified_msg_origin（如 qq_napcat:GroupMessage:123456 或 qq_official:GroupMessage:<group_openid>），也支持直接填 OneBot 纯群号或 QQ 官方机器人 group_openid。注：QQ 官方机器人主动推送受腾讯官方主动消息权限与配额约束，手动 @Bot /来坨史 不受此限制",
-    "default": []
   },
   "default_max_nsfw": {
     "description": "默认群 NSFW 分级上限",
@@ -81,13 +119,13 @@
   "quiet_hours": {
     "description": "默认免打扰时段",
     "type": "string",
-    "hint": "24 小时制 HH:MM-HH:MM，支持跨零点，例如 01:00-08:00",
-    "default": "01:00-08:00"
+    "hint": "留空表示不限制免打扰时段；如需限制可填 24 小时制 HH:MM-HH:MM（支持跨零点，例如 01:00-08:00）",
+    "default": ""
   },
   "cooldown_sec": {
     "description": "默认搬史冷却时间 (秒)",
     "type": "int",
-    "hint": "同一群两次自动搬史的最小间隔，默认 5400 秒（90 分钟）",
+    "hint": "同一群两次读空气自动搬史的最小间隔，默认 5400 秒（90 分钟）",
     "default": 5400
   },
   "active_chat_threshold_5m": {
@@ -117,8 +155,8 @@
   "llm_comment_prob": {
     "description": "LLM 简短吐槽触发概率",
     "type": "float",
-    "hint": "0.0 ~ 1.0。复用 AstrBot 已配置 LLM Provider，仅喂 title+summary+tags，5s 超时静默降级",
-    "default": 0.3
+    "hint": "0.0 ~ 1.0。默认 0.0（不额外调用 LLM）；如需暖场吐槽可调大，复用 AstrBot 已配置 LLM Provider，5s 超时静默降级",
+    "default": 0.0
   },
   "llm_timeout_sec": {
     "description": "LLM 吐槽超时上限 (秒)",
@@ -129,7 +167,7 @@
   "qq_native_forward": {
     "description": "OneBot 端优先尝试原生合并转发聊天记录",
     "type": "bool",
-    "hint": "仅对 OneBot v11 (aiocqhttp) 的 chat_record 生效（支持最多 3 层嵌套转发，失败自动回退切片图）；QQ 官方机器人、微信、TG、Discord 等平台自动投递高清切片图（WebP 自动转码 JPG）",
+    "hint": "仅对 OneBot v11 (aiocqhttp) 的 chat_record 生效（支持最多 3 层嵌套转发，失败自动回退图文/切片图）",
     "default": true
   },
   "media_cache_max_mb": {

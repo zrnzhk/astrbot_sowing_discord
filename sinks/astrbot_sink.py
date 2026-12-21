@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from astrbot.api import logger
@@ -14,6 +16,7 @@ try:
         MessageChain,
         Plain,
         build_file_image,
+        build_onebot_get_image_fn,
         build_url_image,
         call_onebot_action,
         defang_text_urls_for_qq_official,
@@ -32,6 +35,7 @@ except ImportError:
         MessageChain,
         Plain,
         build_file_image,
+        build_onebot_get_image_fn,
         build_url_image,
         call_onebot_action,
         defang_text_urls_for_qq_official,
@@ -132,12 +136,14 @@ class AstrBotSink:
         send_fn: Optional[SendCallable] = None,
         qq_forward_fn: Optional[ForwardCallable] = None,
         trusted_origins: Sequence[str] = (),
+        blocked_group_checker: Optional[Callable[[str], bool]] = None,
     ):
         self.context = context
         self.media_cache = media_cache
         self.qq_native_forward = qq_native_forward
         self._send_fn = send_fn
         self._qq_forward_fn = qq_forward_fn
+        self._blocked_group_checker = blocked_group_checker
         if trusted_origins:
             self.trusted_origins: tuple[str, ...] = tuple(
                 str(o).strip() for o in trusted_origins if str(o).strip()
@@ -147,16 +153,108 @@ class AstrBotSink:
         else:
             self.trusted_origins = ()
 
+    def _is_blocked_group(self, group_umo: str) -> bool:
+        checker = self._blocked_group_checker
+        if callable(checker):
+            try:
+                return bool(checker(group_umo))
+            except Exception:
+                return False
+        return False
+
     def _needs_local_file(self, platform: str) -> bool:
         return any(p in platform for p in _LOCAL_DOWNLOAD_PLATFORMS)
 
     def _needs_webp_degrade(self, platform: str) -> bool:
         return any(p in platform for p in _WEBP_DEGRADE_PLATFORMS)
 
+    async def _resolve_onebot_media_to_cache(
+        self, url: str, media_id: str, group_umo: str = ""
+    ) -> Optional[Path]:
+        if self.media_cache is None or not media_id or self.context is None:
+            return None
+        get_image_fn = build_onebot_get_image_fn(
+            context=self.context, group_umo=group_umo
+        )
+        if get_image_fn is None:
+            return None
+        try:
+            info = await get_image_fn(media_id)
+        except Exception as exc:
+            logger.debug("Runtime OneBot get_image(%s) failed: %s", media_id, exc)
+            return None
+        if not isinstance(info, dict):
+            return None
+        cache_targets = [c for c in (url, f"onebot://{media_id}") if c]
+        b64_data = str(info.get("base64") or "").strip()
+        if b64_data:
+            try:
+                decoded = base64.b64decode(b64_data, validate=False)
+                saved: Optional[Path] = None
+                for ct in cache_targets:
+                    saved = self.media_cache.put_url_bytes(ct, decoded)
+                return saved
+            except Exception as exc:
+                logger.debug("Runtime get_image base64 decode failed: %s", exc)
+        file_raw = str(info.get("file") or "").strip()
+        if file_raw and not file_raw.lower().startswith(("http://", "https://", "base64://")):
+            fp = Path(file_raw)
+            try:
+                if fp.is_file():
+                    raw_bytes = fp.read_bytes()
+                    ext = fp.suffix.lower() if fp.suffix else ""
+                    saved = None
+                    for ct in cache_targets:
+                        saved = self.media_cache.put_url_bytes(ct, raw_bytes, ext=ext)
+                    return saved
+            except Exception:
+                pass
+        new_url = str(info.get("url") or "").strip()
+        if new_url and is_public_http_url_literal(new_url, trusted_origins=self.trusted_origins):
+            try:
+                return await self.media_cache.get_or_download(new_url)
+            except Exception as exc:
+                logger.debug("Runtime get_image URL download failed: %s", exc)
+        return None
+
     async def _build_image_component(
-        self, url: str, platform: str, mime_hint: str = ""
+        self,
+        url: str,
+        platform: str,
+        mime_hint: str = "",
+        media_id: str = "",
+        group_umo: str = "",
     ) -> Optional[Any]:
         clean_url = (url or "").strip()
+        clean_media_id = (media_id or "").strip()
+
+        # 1. Reuse already cached local file first (bypasses expiring QQ NT URLs & host downloader)
+        if self.media_cache is not None:
+            for key in (clean_url, f"onebot://{clean_media_id}" if clean_media_id else ""):
+                if not key:
+                    continue
+                cached_path = self.media_cache.find_cached(key)
+                if cached_path is not None:
+                    return build_file_image(cached_path)
+
+        # 2. On aiocqhttp, try resolving via OneBot get_image when media_id is available
+        if platform == "aiocqhttp" and clean_media_id:
+            resolved_path = await self._resolve_onebot_media_to_cache(
+                clean_url, clean_media_id, group_umo=group_umo
+            )
+            if resolved_path is not None:
+                return build_file_image(resolved_path)
+
+        if not clean_url:
+            if platform == "aiocqhttp" and clean_media_id:
+                comp = build_url_image(clean_media_id)
+                try:
+                    comp._onebot_file = clean_media_id
+                except Exception:
+                    pass
+                return comp
+            return None
+
         if not is_public_http_url_literal(clean_url, trusted_origins=self.trusted_origins):
             logger.warning("Blocked unsafe image URL in AstrBotSink: %r", url)
             return None
@@ -173,7 +271,13 @@ class AstrBotSink:
                 return None
             except Exception as exc:
                 logger.warning("Local media cache download failed for %s: %s", clean_url, exc)
-        return build_url_image(clean_url)
+        comp = build_url_image(clean_url)
+        if clean_media_id:
+            try:
+                comp._onebot_file = clean_media_id
+            except Exception:
+                pass
+        return comp
 
     def _build_onebot_forward_nodes_from_msgs(
         self, messages: list[Any], depth: int = 0
@@ -186,6 +290,20 @@ class AstrBotSink:
                     segments.append({"type": "text", "data": {"text": part.text}})
                 elif part.type in ("image", "gif") and part.url:
                     clean_url = str(part.url).strip()
+                    cached_path = (
+                        self.media_cache.find_cached(clean_url)
+                        if self.media_cache is not None
+                        else None
+                    )
+                    if cached_path is not None:
+                        try:
+                            b64 = base64.b64encode(cached_path.read_bytes()).decode("ascii")
+                            segments.append(
+                                {"type": "image", "data": {"file": f"base64://{b64}"}}
+                            )
+                            continue
+                        except OSError:
+                            pass
                     if not is_public_http_url_literal(
                         clean_url, trusted_origins=self.trusted_origins
                     ):
@@ -218,6 +336,9 @@ class AstrBotSink:
     async def _try_send_qq_forward(
         self, group_umo: str, block: MemeBlock
     ) -> Optional[str]:
+        if self._is_blocked_group(group_umo):
+            logger.warning("Blocked forward send to silenced source group: %s", group_umo)
+            return None
         if not block.messages:
             return None
         nodes = self._build_onebot_forward_nodes(block)
@@ -262,8 +383,14 @@ class AstrBotSink:
         for block in item.blocks:
             if block.type == "text" and block.text:
                 components.append(Plain(block.text))
-            elif block.type in ("image", "gif") and block.url:
-                comp = await self._build_image_component(block.url, platform, block.mime)
+            elif block.type in ("image", "gif") and (block.url or block.media_id):
+                comp = await self._build_image_component(
+                    block.url,
+                    platform,
+                    block.mime,
+                    media_id=block.media_id,
+                    group_umo=group_umo,
+                )
                 if comp is not None:
                     components.append(comp)
             elif block.type == "chat_record":
@@ -278,16 +405,20 @@ class AstrBotSink:
                             if comp is not None:
                                 components.append(comp)
                 elif block.messages:
-                    # Fallback plain-text dialogue when rendered_images absent (e.g., local source)
-                    lines: list[str] = []
+                    # Fallback text + image dialogue when rendered_images absent (e.g., local source)
                     for node in block.messages:
-                        body = " ".join(
+                        text_body = " ".join(
                             p.text for p in node.content if p.type == "text" and p.text
                         )
-                        if body:
-                            lines.append(f"{node.sender_alias}: {body}")
-                    if lines:
-                        components.append(Plain("\n".join(lines)))
+                        if text_body:
+                            components.append(Plain(f"{node.sender_alias}: {text_body}\n"))
+                        for p in node.content:
+                            if p.type in ("image", "gif") and p.url:
+                                comp = await self._build_image_component(
+                                    p.url, platform, "image/gif" if p.type == "gif" else ""
+                                )
+                                if comp is not None:
+                                    components.append(comp)
             elif block.type == "video_link":
                 if block.cover_url:
                     comp = await self._build_image_component(block.cover_url, platform, "image/webp")
@@ -339,6 +470,8 @@ class AstrBotSink:
         platform: str = "",
         event: Any = None,
     ) -> Any:
+        if self._is_blocked_group(group_umo):
+            raise RuntimeError("source_group_silent_blocked")
         if self._send_fn is not None:
             return await self._send_fn(group_umo, chain)
         if is_qq_official_platform(platform) and is_qq_official_message_event(event):
@@ -382,6 +515,9 @@ class AstrBotSink:
         event: Any = None,
     ) -> DeliveryResult:
         """Deliver MemeItem to group_umo across OneBot, QQ Official, WeChat, Telegram, Discord, etc."""
+        if self._is_blocked_group(group_umo):
+            logger.warning("Blocked delivery to silenced source group: %s", group_umo)
+            return DeliveryResult(ok=False, error="source_group_silent_blocked")
         platform = detect_platform(group_umo, self.context, event=event)
         used_native_forward = False
         first_msg_id = ""

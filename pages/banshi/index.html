@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>搬史控制台</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <main class="dashboard">
+      <header class="masthead">
+        <div class="masthead-title">
+          <div class="signal-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div>
+            <h1>搬史控制台</h1>
+            <p>管理 QQ 源群采集、目标群定时搬运与即时投递状态。</p>
+          </div>
+        </div>
+        <button id="reload-dashboard" class="button secondary" type="button" disabled>刷新面板</button>
+      </header>
+
+      <div id="page-state" class="page-state">
+        <p id="page-message" role="status">正在载入搬史控制台…</p>
+        <button id="retry-dashboard" class="button secondary" type="button" hidden>重新载入</button>
+      </div>
+
+      <div id="workspace" hidden>
+        <nav class="navigation" aria-label="面板导航">
+          <a href="#groups">源群与目标群</a>
+          <a href="#schedule">定时与规则</a>
+          <a href="#latest-capture">最新捕获</a>
+          <a href="#recent-deliveries">投递记录</a>
+        </nav>
+
+        <section class="signals" aria-label="运行状态">
+          <article class="signal-card">
+            <div class="signal-heading"><h2>定时调度</h2><span id="tick-state" class="badge"></span></div>
+            <p id="tick-detail" class="muted"></p>
+            <p id="tick-error" class="signal-error" hidden></p>
+          </article>
+          <article class="signal-card">
+            <div class="signal-heading"><h2>源群采集</h2><span id="capture-state" class="badge"></span></div>
+            <p id="capture-detail" class="muted"></p>
+            <p id="capture-error" class="signal-error" hidden></p>
+          </article>
+          <article class="signal-card queue">
+            <div class="signal-heading"><h2>累计投递 / 缓存</h2></div>
+            <p><strong id="sent-count">—</strong><span> / </span><span id="cached-count">—</span></p>
+          </article>
+        </section>
+
+        <div class="columns">
+          <div class="configuration">
+            <section id="groups" class="panel" aria-labelledby="groups-title">
+              <header class="panel-header">
+                <div>
+                  <h2 id="groups-title">QQ 群路由</h2>
+                  <p id="groups-summary" class="muted"></p>
+                </div>
+                <div class="actions">
+                  <button id="refresh-groups" class="button secondary" type="button">刷新 QQ 群</button>
+                  <button id="add-source-group" class="button secondary" type="button">+ 添加源群</button>
+                  <button id="add-target-group" class="button primary" type="button">+ 添加目标群</button>
+                </div>
+              </header>
+              <p id="groups-message" class="feedback" role="status" hidden></p>
+
+              <div class="group-section">
+                <div class="group-section-title">
+                  <h3>源 QQ 群（采集来源）</h3>
+                  <span id="source-count-badge" class="badge">0 个</span>
+                </div>
+                <div id="source-empty" class="empty" hidden>
+                  <span class="empty-icon" aria-hidden="true">+</span>
+                  <strong>还没有添加源 QQ 群</strong>
+                  <p>添加一个或多个源群，插件会自动取每个源群最近一条有效消息。</p>
+                </div>
+                <ul id="source-list" class="route-list" aria-label="源 QQ 群列表"></ul>
+              </div>
+
+              <div class="group-section">
+                <div class="group-section-title">
+                  <h3>目标 QQ 群（定时发送目标）</h3>
+                  <span id="target-count-badge" class="badge">0 个</span>
+                </div>
+                <div id="target-empty" class="empty" hidden>
+                  <span class="empty-icon" aria-hidden="true">+</span>
+                  <strong>还没有添加目标 QQ 群</strong>
+                  <p>添加目标群后，定时任务会按设定间隔把源群最新消息发往该群。</p>
+                </div>
+                <ul id="target-list" class="route-list" aria-label="目标 QQ 群列表"></ul>
+              </div>
+            </section>
+
+            <section id="schedule" class="panel" aria-labelledby="schedule-title">
+              <header class="panel-header">
+                <div>
+                  <h2 id="schedule-title">定时与搬运规则</h2>
+                  <p class="muted">保存后立即热生效，无需重启 AstrBot。</p>
+                </div>
+              </header>
+              <form id="settings-form" class="settings-form">
+                <fieldset id="settings-controls" class="form-controls">
+                  <legend class="visually-hidden">定时与搬运设置</legend>
+
+                  <fieldset class="field">
+                    <legend>自动搬运模式</legend>
+                    <div id="delivery-mode-group" class="segments">
+                      <label><input type="radio" name="delivery_mode" value="schedule" checked><span>定时搬运（推荐）</span></label>
+                      <label><input type="radio" name="delivery_mode" value="ambient"><span>读空气破冰</span></label>
+                    </div>
+                  </fieldset>
+
+                  <fieldset class="field">
+                    <legend>本地源群采集方式</legend>
+                    <div id="capture-mode-group" class="segments">
+                      <label><input type="radio" name="local_capture_mode" value="latest" checked><span>取最近一条消息</span></label>
+                      <label><input type="radio" name="local_capture_mode" value="emoji_like"><span>贴表情达标</span></label>
+                    </div>
+                  </fieldset>
+
+                  <div class="inline-row">
+                    <div class="field">
+                      <label for="schedule-interval">定时搬运间隔（秒）</label>
+                      <input id="schedule-interval" type="number" min="10" max="86400" step="1" required>
+                      <div class="preset-row" aria-label="快捷间隔">
+                        <button class="preset-btn" type="button" data-interval="60">1 分钟</button>
+                        <button class="preset-btn" type="button" data-interval="300">5 分钟</button>
+                        <button class="preset-btn" type="button" data-interval="900">15 分钟</button>
+                        <button class="preset-btn" type="button" data-interval="1800">30 分钟</button>
+                        <button class="preset-btn" type="button" data-interval="3600">1 小时</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="quiet-hours">免打扰时段（可选）</label>
+                      <input id="quiet-hours" type="text" placeholder="留空表示全天可发，如 01:00-08:00" autocomplete="off">
+                      <p class="muted">24 小时制 HH:MM-HH:MM，支持跨零点。</p>
+                    </div>
+                  </div>
+
+                  <div id="emoji-threshold-field" class="field" hidden>
+                    <label for="emoji-threshold">贴表情采集阈值</label>
+                    <input id="emoji-threshold" type="number" min="1" max="100" step="1">
+                    <p class="muted">仅在「贴表情达标」模式下生效，单条消息净贴表情数达到该值才采集。</p>
+                  </div>
+
+                  <div class="check-row">
+                    <label class="check-label"><input id="source-group-silent" type="checkbox">源群绝对禁言（只采集不发言）</label>
+                    <label class="check-label"><input id="local-skip-stickers" type="checkbox">过滤 QQ 表情包（动画表情）</label>
+                    <label class="check-label"><input id="local-media-only" type="checkbox">仅搬图片与合并转发（忽略纯文字）</label>
+                    <label class="check-label"><input id="qq-native-forward" type="checkbox">优先 QQ 原生合并转发</label>
+                    <label class="check-label"><input id="official-hub-enabled" type="checkbox">启用官方公益 Hub</label>
+                  </div>
+
+                  <div class="form-actions">
+                    <span id="settings-hint" class="muted"></span>
+                    <div class="actions">
+                      <button id="run-tick" class="button secondary" type="button">立即执行一次搬运</button>
+                      <button class="button primary" type="submit">保存设置</button>
+                    </div>
+                  </div>
+                </fieldset>
+                <p id="settings-message" class="feedback" role="status" hidden></p>
+              </form>
+            </section>
+          </div>
+
+          <aside class="configuration">
+            <section id="latest-capture" class="panel" aria-labelledby="capture-title">
+              <header class="panel-header">
+                <div>
+                  <h2 id="capture-title">源群最新捕获</h2>
+                  <p class="muted">实时监听 + 定时拉取群历史双保险。</p>
+                </div>
+                <button id="refresh-latest" class="button secondary" type="button">拉取最新</button>
+              </header>
+              <p id="capture-message" class="feedback" role="status" hidden></p>
+              <div id="latest-empty" class="empty" hidden>
+                <span class="empty-icon" aria-hidden="true">‧‧‧</span>
+                <strong>暂无捕获消息</strong>
+                <p>请先添加源群，再点击「拉取最新」或等待源群有新发言。</p>
+              </div>
+              <ol id="latest-list" class="capture-list" aria-label="源群最新捕获列表"></ol>
+            </section>
+
+            <section id="recent-deliveries" class="panel" aria-labelledby="activity-title">
+              <header class="panel-header">
+                <div>
+                  <h2 id="activity-title">最近投递</h2>
+                  <p class="muted">查看定时搬运、手动指令与面板试发结果。</p>
+                </div>
+              </header>
+              <div id="delivery-empty" class="empty" hidden>
+                <span class="empty-icon" aria-hidden="true">‧‧‧</span>
+                <strong>暂无投递记录</strong>
+                <p>成功搬运到目标群后会在这里显示。</p>
+              </div>
+              <ol id="delivery-list" class="delivery-list" aria-label="最近投递记录"></ol>
+            </section>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <dialog id="group-dialog" aria-labelledby="group-dialog-title">
+      <form id="group-form" class="dialog-body">
+        <h2 id="group-dialog-title">添加 QQ 群</h2>
+        <p id="group-dialog-desc" class="muted"></p>
+        <fieldset id="group-controls" class="form-controls">
+          <legend class="visually-hidden">选择 QQ 群</legend>
+          <div class="field">
+            <label for="group-select">选择 QQ 群</label>
+            <select id="group-select" required></select>
+            <div id="group-manual-field" class="field" hidden>
+              <label for="group-manual">群号或群会话标识</label>
+              <input id="group-manual" autocomplete="off" spellcheck="false" placeholder="如 123456789 或 napcat:GroupMessage:123456789" aria-describedby="group-manual-hint">
+              <p id="group-manual-hint" class="muted target-hint">支持纯数字 QQ 群号，或完整 UMO（如 napcat:GroupMessage:123456789）。</p>
+            </div>
+          </div>
+          <div class="form-actions">
+            <div class="actions">
+              <button class="button secondary" type="button" data-close>取消</button>
+              <button class="button primary" type="submit">确认添加</button>
+            </div>
+          </div>
+        </fieldset>
+        <p id="group-dialog-message" class="feedback" role="status" hidden></p>
+      </form>
+    </dialog>
+  </body>
+</html>

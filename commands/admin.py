@@ -42,12 +42,18 @@ class AdminHandler:
         *,
         default_group_settings: Optional[dict[str, Any]] = None,
         migration_report: Optional[MigrationReport] = None,
+        delivery_mode: str = "schedule",
+        schedule_interval_sec: int = 1800,
+        local_capture_mode: str = "latest",
     ):
         self.db = db
         self.air_reader = air_reader
         self.sources = list(sources)
         self.default_group_settings = dict(default_group_settings or {})
         self.migration_report = migration_report
+        self.delivery_mode = delivery_mode
+        self.schedule_interval_sec = int(schedule_interval_sec)
+        self.local_capture_mode = local_capture_mode
 
     @staticmethod
     def _requires_authorization(sub: str, rest: list[str]) -> bool:
@@ -126,8 +132,19 @@ class AdminHandler:
         portal_url = format_public_url_for_platform(
             "https://banshi.ankaanka.org", platform_name
         )
+        mode_label = (
+            f"定时模式（每 {self.schedule_interval_sec} 秒）"
+            if self.delivery_mode == "schedule"
+            else "读空气模式"
+        )
+        capture_label = (
+            "最新消息（无需贴表情/标签）"
+            if self.local_capture_mode == "latest"
+            else "贴表情阈值"
+        )
         lines = [
             "=== 搬史 v2 史库状态 ===",
+            f"投放模式：{mode_label} | 本地源群采集：{capture_label}",
             f"本地缓存：{stats['cached_items']} 条（本群未发可用：{unsent} 条）",
             f"累计投递：{stats['sent_records']} 条 | 待上报反馈：{stats['pending_feedback']} 条",
             f"本群开关：{'开启' if cfg['enabled'] else '关闭'} | 读空气自动投放：{'开启' if cfg['ambient_enabled'] else '关闭'}",

@@ -153,6 +153,44 @@ class MediaCache:
         self.evict_lru()
         return target
 
+    def find_cached(self, url: str) -> Optional[Path]:
+        """Return an existing non-temporary cached file path for `url`, if present."""
+        cleaned = (url or "").strip()
+        if not cleaned:
+            return None
+        key = self._cache_key(cleaned)
+        preferred = (".jpg", ".png", ".gif", ".webp", ".bin")
+        for ext in preferred:
+            candidate = self.cache_dir / f"{key}{ext}"
+            if candidate.is_file():
+                self._touch(candidate)
+                return candidate
+        for p in self.cache_dir.glob(f"{key}.*"):
+            if p.is_file() and not p.name.startswith("."):
+                self._touch(p)
+                return p
+        return None
+
+    def put_url_bytes(
+        self,
+        url: str,
+        data: bytes,
+        *,
+        mime_hint: str = "",
+        ext: str = "",
+    ) -> Path:
+        """Store raw image bytes under the cache key of `url` with size enforcement."""
+        if not data:
+            raise ValueError("Empty media bytes")
+        if len(data) > self.max_download_bytes:
+            raise ValueError(
+                f"Media exceeds maximum allowed size ({self.max_download_bytes} bytes)"
+            )
+        final_ext = ext.strip().lower() if ext else self._guess_ext(url, mime_hint)
+        if not final_ext.startswith("."):
+            final_ext = f".{final_ext}"
+        return self.put_bytes(self._cache_key(url), data, ext=final_ext)
+
     def evict_url(self, url: str) -> int:
         """Delete all cached files (including converted .jpg siblings) for `url`."""
         cleaned = (url or "").strip()

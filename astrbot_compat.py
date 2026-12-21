@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import importlib.metadata
@@ -23,9 +24,13 @@ from astrbot.api import logger
 
 try:
     from .utils.host_compat import (
+        build_onebot_get_forward_msg_fn,
+        build_onebot_get_group_msg_history_fn,
+        build_onebot_get_image_fn,
         build_onebot_get_msg_fn,
         call_onebot_action,
         can_reload_plugin,
+        clear_event_result,
         defang_text_urls_for_qq_official,
         detect_platform_type,
         extract_command_tail,
@@ -57,9 +62,13 @@ try:
     )
 except ImportError:
     from utils.host_compat import (
+        build_onebot_get_forward_msg_fn,
+        build_onebot_get_group_msg_history_fn,
+        build_onebot_get_image_fn,
         build_onebot_get_msg_fn,
         call_onebot_action,
         can_reload_plugin,
+        clear_event_result,
         defang_text_urls_for_qq_official,
         detect_platform_type,
         extract_command_tail,
@@ -205,6 +214,10 @@ except ImportError:
 
         @staticmethod
         def on_astrbot_loaded(*_args: Any, **_kwargs: Any):
+            return lambda fn: fn
+
+        @staticmethod
+        def on_decorating_result(*_args: Any, **_kwargs: Any):
             return lambda fn: fn
 
         @staticmethod
@@ -662,6 +675,41 @@ def extract_image_local_path(comp: Any) -> Optional[Path]:
     return None
 
 
+def _build_direct_onebot_segments(
+    chain: Any, *, prefer_media_id: bool = False
+) -> list[dict[str, Any]]:
+    """Build OneBot v11 segments directly without invoking AstrBot's remote downloader."""
+    segments: list[dict[str, Any]] = []
+    for comp in getattr(chain, "chain", None) or ():
+        cname = type(comp).__name__.lower()
+        if cname == "plain":
+            text = str(getattr(comp, "text", "") or "")
+            if text:
+                segments.append({"type": "text", "data": {"text": text}})
+        elif cname == "image":
+            local_path = extract_image_local_path(comp)
+            if local_path is not None and local_path.is_file():
+                try:
+                    raw_bytes = local_path.read_bytes()
+                    b64 = base64.b64encode(raw_bytes).decode("ascii")
+                    segments.append(
+                        {"type": "image", "data": {"file": f"base64://{b64}"}}
+                    )
+                    continue
+                except OSError:
+                    pass
+            onebot_file = str(getattr(comp, "_onebot_file", "") or "").strip()
+            url = str(
+                getattr(comp, "url", "") or getattr(comp, "file", "") or ""
+            ).strip()
+            target_file = (
+                onebot_file if (prefer_media_id and onebot_file) else (url or onebot_file)
+            )
+            if target_file:
+                segments.append({"type": "image", "data": {"file": target_file}})
+    return segments
+
+
 async def send_message_compat(
     context: Any,
     group_umo: str,
@@ -671,8 +719,9 @@ async def send_message_compat(
 
     `context.send_message` 仅返回布尔值，会丢弃下游适配器生成的消息 ID；
     当目标平台解析为 `aiocqhttp` 群聊且可获取 `CQHttp` 客户端时，优先使用宿主同款
-    `AiocqhttpMessageEvent._parse_onebot_json` 序列化并调用 `send_group_msg`，从而支持
-    后续 `/烂史` 举报、引用关键词反馈与表情贴纸回流精确匹配 `bot_msg_id`。
+    `AiocqhttpMessageEvent._parse_onebot_json` 序列化并调用 `send_group_msg`；
+    若宿主下载 QQ NT 临时签名图片链接（`multimedia.nt.qq.com.cn`）失败（如 HTTP 400），
+    立即改为直构造 OneBot 段交由协议端原生发送（必要时使用 `_onebot_file` 重试一次）。
     """
     if context is None:
         raise RuntimeError("No AstrBot context configured")
@@ -684,6 +733,7 @@ async def send_message_compat(
         group_id_raw = resolved_umo.rsplit(":", 1)[-1].split("_")[-1].strip()
         client = resolve_onebot_client(context=context, group_umo=resolved_umo)
         if client is not None and group_id_raw.isdigit():
+            gid_int = int(group_id_raw)
             try:
                 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
                     AiocqhttpMessageEvent,
@@ -694,16 +744,48 @@ async def send_message_compat(
                     return await call_onebot_action(
                         client,
                         "send_group_msg",
-                        group_id=int(group_id_raw),
+                        group_id=gid_int,
                         message=segments,
                     )
             except ImportError:
                 pass
             except Exception as exc:
                 logger.debug(
-                    "Direct OneBot send_group_msg failed (%s); falling back to context.send_message",
+                    "Aiocqhttp _parse_onebot_json/send_group_msg failed (%s); retrying with direct OneBot segments",
                     exc,
                 )
+                direct_segments = _build_direct_onebot_segments(
+                    chain, prefer_media_id=False
+                )
+                if direct_segments:
+                    try:
+                        return await call_onebot_action(
+                            client,
+                            "send_group_msg",
+                            group_id=gid_int,
+                            message=direct_segments,
+                        )
+                    except Exception as direct_exc:
+                        has_media_id = any(
+                            bool(getattr(c, "_onebot_file", ""))
+                            for c in (getattr(chain, "chain", None) or ())
+                        )
+                        if has_media_id:
+                            id_segments = _build_direct_onebot_segments(
+                                chain, prefer_media_id=True
+                            )
+                            if id_segments:
+                                logger.debug(
+                                    "Direct URL send_group_msg failed (%s); retrying with OneBot file ID",
+                                    direct_exc,
+                                )
+                                return await call_onebot_action(
+                                    client,
+                                    "send_group_msg",
+                                    group_id=gid_int,
+                                    message=id_segments,
+                                )
+                        raise direct_exc
 
     if is_qq_official_platform(platform_name) and hasattr(chain, "use_markdown_"):
         chain.use_markdown_ = False
@@ -749,10 +831,14 @@ __all__ = [
     "StarTools",
     "Video",
     "build_file_image",
+    "build_onebot_get_forward_msg_fn",
+    "build_onebot_get_group_msg_history_fn",
+    "build_onebot_get_image_fn",
     "build_onebot_get_msg_fn",
     "build_url_image",
     "call_onebot_action",
     "can_reload_plugin",
+    "clear_event_result",
     "consume_cached_migration_report",
     "defang_text_urls_for_qq_official",
     "detect_platform_type",

@@ -391,6 +391,69 @@ class SowingDB:
                 return None
             return int(row["last_sent"])
 
+    def get_recent_deliveries(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent delivery records joined with cached item summaries."""
+        capped = max(1, min(int(limit), 100))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT
+                    gs.group_umo,
+                    gs.item_uid,
+                    gs.sent_at,
+                    gs.bot_msg_id,
+                    gs.trigger_type,
+                    ic.payload_json
+                FROM group_sent gs
+                LEFT JOIN items_cache ic ON ic.uid = gs.item_uid
+                ORDER BY gs.sent_at DESC
+                LIMIT ?
+                """,
+                (capped,),
+            ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            summary = ""
+            types: list[str] = []
+            origin_label = ""
+            image_count = 0
+            payload_json = row["payload_json"]
+            if payload_json:
+                try:
+                    item = MemeItem.from_json(payload_json)
+                    summary = (
+                        item.summary.strip()
+                        or item.title.strip()
+                        or item.plain_text_preview(80)
+                    )[:80]
+                    types = sorted(item.content_types())
+                    origin_label = item.attribution.origin_label if item.attribution else ""
+                    for block in item.blocks:
+                        if block.type in ("image", "gif"):
+                            image_count += 1
+                        elif block.type == "chat_record":
+                            for node in block.messages:
+                                for part in node.content:
+                                    if part.type in ("image", "gif"):
+                                        image_count += 1
+                except Exception:
+                    summary = ""
+            results.append(
+                {
+                    "group_umo": row["group_umo"],
+                    "item_uid": row["item_uid"],
+                    "sent_at": int(row["sent_at"]),
+                    "bot_msg_id": row["bot_msg_id"],
+                    "trigger_type": row["trigger_type"],
+                    "summary": summary,
+                    "types": types,
+                    "origin_label": origin_label,
+                    "image_count": image_count,
+                }
+            )
+        return results
+
     # ------------------------------------------------------------------
     # group_settings
     # ------------------------------------------------------------------

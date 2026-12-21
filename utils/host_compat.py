@@ -12,9 +12,13 @@ import re
 from typing import Any, Callable, Optional
 
 __all__ = [
+    "build_onebot_get_forward_msg_fn",
+    "build_onebot_get_group_msg_history_fn",
+    "build_onebot_get_image_fn",
     "build_onebot_get_msg_fn",
     "call_onebot_action",
     "can_reload_plugin",
+    "clear_event_result",
     "defang_text_urls_for_qq_official",
     "detect_platform_type",
     "extract_command_tail",
@@ -523,6 +527,109 @@ def build_onebot_get_msg_fn(
     return _get_msg
 
 
+def build_onebot_get_group_msg_history_fn(
+    context: Any = None,
+    group_umo: str = "",
+    event: Any = None,
+) -> Optional[Callable[..., Any]]:
+    """构造绑定当前会话 OneBot 实例的异步 `get_group_msg_history(group_id, count=10)` 查询函数。"""
+    client = resolve_onebot_client(context=context, group_umo=group_umo, event=event)
+    if client is None:
+        return None
+
+    async def _get_history(group_id: str, count: int = 10) -> list[dict[str, Any]]:
+        gid_str = str(group_id or "").strip()
+        if ":" in gid_str:
+            gid_str = gid_str.rsplit(":", 1)[-1].strip()
+        gid_param: int | str = int(gid_str) if gid_str.isdigit() else gid_str
+        kwargs: dict[str, Any] = {"group_id": gid_param, "count": max(1, int(count))}
+        try:
+            res = await call_onebot_action(client, "get_group_msg_history", **kwargs)
+        except TypeError:
+            kwargs.pop("count", None)
+            res = await call_onebot_action(client, "get_group_msg_history", **kwargs)
+
+        raw_msgs: Any = []
+        if isinstance(res, list):
+            raw_msgs = res
+        elif isinstance(res, Mapping):
+            if isinstance(res.get("messages"), list):
+                raw_msgs = res["messages"]
+            elif isinstance(res.get("data"), Mapping) and isinstance(
+                res["data"].get("messages"), list
+            ):
+                raw_msgs = res["data"]["messages"]
+            elif isinstance(res.get("data"), list):
+                raw_msgs = res["data"]
+        return [m for m in raw_msgs if isinstance(m, dict)]
+
+    return _get_history
+
+
+def build_onebot_get_forward_msg_fn(
+    context: Any = None,
+    group_umo: str = "",
+    event: Any = None,
+) -> Optional[Callable[[str], Any]]:
+    """构造绑定当前会话 OneBot 实例的异步 `get_forward_msg(forward_id)` 查询函数。"""
+    client = resolve_onebot_client(context=context, group_umo=group_umo, event=event)
+    if client is None:
+        return None
+
+    async def _get_forward(forward_id: str) -> list[dict[str, Any]]:
+        fid = str(forward_id or "").strip()
+        if not fid:
+            return []
+        try:
+            res = await call_onebot_action(client, "get_forward_msg", id=fid)
+        except Exception:
+            res = await call_onebot_action(client, "get_forward_msg", message_id=fid)
+
+        raw_msgs: Any = []
+        if isinstance(res, list):
+            raw_msgs = res
+        elif isinstance(res, Mapping):
+            if isinstance(res.get("messages"), list):
+                raw_msgs = res["messages"]
+            elif isinstance(res.get("message"), list):
+                raw_msgs = res["message"]
+            elif isinstance(res.get("data"), Mapping):
+                inner = res["data"]
+                if isinstance(inner.get("messages"), list):
+                    raw_msgs = inner["messages"]
+                elif isinstance(inner.get("message"), list):
+                    raw_msgs = inner["message"]
+            elif isinstance(res.get("data"), list):
+                raw_msgs = res["data"]
+        return [m for m in raw_msgs if isinstance(m, dict)]
+
+    return _get_forward
+
+
+def build_onebot_get_image_fn(
+    context: Any = None,
+    group_umo: str = "",
+    event: Any = None,
+) -> Optional[Callable[[str], Any]]:
+    """构造绑定当前会话 OneBot 实例的异步 `get_image(file_id)` 查询函数。"""
+    client = resolve_onebot_client(context=context, group_umo=group_umo, event=event)
+    if client is None:
+        return None
+
+    async def _get_image(file_id: str) -> Optional[dict[str, Any]]:
+        fid = str(file_id or "").strip()
+        if not fid:
+            return None
+        res = await call_onebot_action(client, "get_image", file=fid)
+        if isinstance(res, Mapping):
+            if isinstance(res.get("data"), Mapping):
+                return dict(res["data"])
+            return dict(res)
+        return None
+
+    return _get_image
+
+
 # ---------------------------------------------------------------------------
 # 3. 宿主聊天模型调用适配（AstrBot >= 4.28.2 公开接口 + 单测桩回退）
 # ---------------------------------------------------------------------------
@@ -659,6 +766,27 @@ def stop_event_propagation(event: Any) -> None:
     if callable(stop_fn):
         try:
             stop_fn()
+        except Exception:
+            pass
+
+
+def clear_event_result(event: Any) -> None:
+    """清空事件上已生成的待发送结果链，确保静默源群不会流出任何回复。"""
+    if event is None:
+        return
+    get_result = getattr(event, "get_result", None)
+    if callable(get_result):
+        try:
+            res = get_result()
+            chain = getattr(res, "chain", None) if res is not None else None
+            if isinstance(chain, list):
+                chain.clear()
+        except Exception:
+            pass
+    clear_fn = getattr(event, "clear_result", None)
+    if callable(clear_fn):
+        try:
+            clear_fn()
         except Exception:
             pass
 

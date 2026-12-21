@@ -31,6 +31,21 @@ except ImportError:
     from storage.db import SowingDB
 
 
+_EXPIRED_MEDIA_MARKERS = (
+    "HTTP status code: 400",
+    "HTTP download failed: 400",
+    "HTTP status code: 404",
+    "HTTP download failed: 404",
+    "HTTP status code: 410",
+)
+
+
+def _is_expired_local_media_error(err: Optional[str]) -> bool:
+    if not err:
+        return False
+    return any(marker in err for marker in _EXPIRED_MEDIA_MARKERS)
+
+
 @dataclass
 class PullResult:
     ok: bool
@@ -110,42 +125,27 @@ class ManualPullHandler:
                 added += len(res.new_items)
         return added
 
-    async def pull_and_deliver(
+    async def deliver_item(
         self,
+        item: MemeItem,
         group_umo: str,
         *,
-        tag: Optional[str] = None,
-        trigger_type: str = "manual",
+        trigger_type: str = "schedule",
         event: Any = None,
     ) -> PullResult:
+        """Deliver a pre-selected MemeItem to group_umo without re-querying caches."""
         settings = self.db.get_group_settings(
             group_umo, defaults=self.default_group_settings
         )
         if not settings.get("enabled", True):
-            return PullResult(ok=False, message="本群已关闭搬史功能，可使用 /史库 开关 开 重新启用。")
-
-        clean_tag = tag.strip() if tag and tag.strip() else None
-        item = self._select_candidate(group_umo, settings, tag=clean_tag)
-        if item is None:
-            await self._replenish(settings, tag=clean_tag)
-            item = self._select_candidate(group_umo, settings, tag=clean_tag)
-
-        if item is None:
-            hint = f"（标签：{clean_tag}）" if clean_tag else ""
-            platform = detect_platform_type(
-                group_umo, context=getattr(self.sink, "context", None), event=event
-            )
-            portal_url = format_public_url_for_platform(
-                "https://banshi.ankaanka.org", platform
-            )
             return PullResult(
                 ok=False,
-                message=f"史库暂时掏空了{hint}，稍后再试，或使用 /投稿 / 前往 {portal_url} 投喂新史吧~",
+                message="本群已关闭搬史功能，可使用 /史库 开关 开 重新启用。",
             )
 
         comment = await self.commentary.generate(
             item,
-            probability=float(settings.get("llm_comment_prob", 0.3)),
+            probability=float(settings.get("llm_comment_prob", 0.0)),
             umo=group_umo,
         )
         delivery = await self.sink.deliver(
@@ -166,7 +166,9 @@ class ManualPullHandler:
             bot_msg_id=delivery.bot_msg_id,
             trigger_type=trigger_type,
         )
-        if self.air_reader is not None:
+        # Only update AirReader state for ambient deliveries so manual/scheduled sends
+        # do not pollute cooldown or lock the group in last_sender_is_bot.
+        if self.air_reader is not None and trigger_type == "ambient":
             self.air_reader.record_bot_message(group_umo, is_meme=True)
 
         return PullResult(
@@ -176,3 +178,59 @@ class ManualPullHandler:
             delivery=delivery,
             commentary=comment,
         )
+
+    async def pull_and_deliver(
+        self,
+        group_umo: str,
+        *,
+        tag: Optional[str] = None,
+        trigger_type: str = "manual",
+        event: Any = None,
+    ) -> PullResult:
+        settings = self.db.get_group_settings(
+            group_umo, defaults=self.default_group_settings
+        )
+        if not settings.get("enabled", True):
+            return PullResult(ok=False, message="本群已关闭搬史功能，可使用 /史库 开关 开 重新启用。")
+
+        clean_tag = tag.strip() if tag and tag.strip() else None
+        last_res: Optional[PullResult] = None
+        for _ in range(5):
+            item = self._select_candidate(group_umo, settings, tag=clean_tag)
+            if item is None:
+                await self._replenish(settings, tag=clean_tag)
+                item = self._select_candidate(group_umo, settings, tag=clean_tag)
+
+            if item is None:
+                if last_res is not None:
+                    return last_res
+                hint = f"（标签：{clean_tag}）" if clean_tag else ""
+                platform = detect_platform_type(
+                    group_umo, context=getattr(self.sink, "context", None), event=event
+                )
+                portal_url = format_public_url_for_platform(
+                    "https://banshi.ankaanka.org", platform
+                )
+                return PullResult(
+                    ok=False,
+                    message=f"史库暂时掏空了{hint}，稍后再试，或使用 /投稿 / 前往 {portal_url} 投喂新史吧~",
+                )
+
+            res = await self.deliver_item(
+                item, group_umo, trigger_type=trigger_type, event=event
+            )
+            if res.ok:
+                return res
+            err_text = (res.delivery.error if res.delivery else None) or res.message
+            if item.source_type == "local" and _is_expired_local_media_error(err_text):
+                logger.warning(
+                    "Evicting stale local item %s due to expired media URL: %s",
+                    item.uid,
+                    err_text,
+                )
+                self.db.delete_item(item.uid)
+                last_res = res
+                continue
+            return res
+
+        return last_res or PullResult(ok=False, message="发送失败：连续遇到过期图片缓存，请稍后重试。")

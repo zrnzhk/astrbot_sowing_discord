@@ -13,6 +13,7 @@ help: |
   - /投稿 [标签/附言]：引用群消息或附带图文投稿至史库审核池（自动本地脱敏与去重早停）
   - /烂史 [原因]：引用 Bot 搬运的消息点踩或匿名举报
   - /史库 <状态|开关|订阅|屏蔽|分级|读空气>：查看史库状态与按群热配置
+  - WebUI 控制面板：扩展功能 → 搬史控制台
 version: 2.0.4
 author: Anka
 repo: https://github.com/anka-afk/astrbot_sowing_discord
@@ -35,3 +36,7 @@ tags:
   - 读空气
   - QQ官方机器人
   - 多平台
+views:
+  - name: banshi
+    target: plugin_page
+    title: 搬史控制台
