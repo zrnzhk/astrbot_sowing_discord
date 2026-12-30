@@ -49,6 +49,18 @@
     "hint": "开启后忽略源群中的纯文字水群消息，仅采集包含正常图片或合并转发聊天记录的消息。",
     "default": false
   },
+  "local_filter_ads": {
+    "description": "过滤广告消息（淘宝/京东链接、口令与推广转发）",
+    "type": "bool",
+    "hint": "默认开启。自动拦截淘宝/天猫/京东/拼多多链接与短链（含 tb.cn、u.jd.com、3.cn）、淘口令/京口令、电商小程序分享卡片及含推广特征的合并转发消息。",
+    "default": true
+  },
+  "ad_filter_keywords": {
+    "description": "自定义广告屏蔽关键词/域名",
+    "type": "list",
+    "hint": "可选。每行或每项填写一个额外屏蔽词或域名（不区分大小写），命中即跳过，支持热生效。",
+    "default": []
+  },
   "official_hub_enabled": {
     "description": "启用官方公益 Hub",
     "type": "bool",

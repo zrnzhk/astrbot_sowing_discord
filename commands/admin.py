@@ -45,6 +45,8 @@ class AdminHandler:
         delivery_mode: str = "schedule",
         schedule_interval_sec: int = 1800,
         local_capture_mode: str = "latest",
+        local_filter_ads: bool = True,
+        ad_filter_keywords: Sequence[str] = (),
     ):
         self.db = db
         self.air_reader = air_reader
@@ -54,6 +56,8 @@ class AdminHandler:
         self.delivery_mode = delivery_mode
         self.schedule_interval_sec = int(schedule_interval_sec)
         self.local_capture_mode = local_capture_mode
+        self.local_filter_ads = bool(local_filter_ads)
+        self.ad_filter_keywords = [str(k).strip() for k in ad_filter_keywords if str(k).strip()]
 
     @staticmethod
     def _requires_authorization(sub: str, rest: list[str]) -> bool:
@@ -142,9 +146,15 @@ class AdminHandler:
             if self.local_capture_mode == "latest"
             else "贴表情阈值"
         )
+        ad_state = (
+            f"开启（自定义词 {len(self.ad_filter_keywords)} 个）"
+            if self.local_filter_ads
+            else "关闭"
+        )
         lines = [
             "=== 搬史 v2 史库状态 ===",
             f"投放模式：{mode_label} | 本地源群采集：{capture_label}",
+            f"广告过滤：{ad_state}",
             f"本地缓存：{stats['cached_items']} 条（本群未发可用：{unsent} 条）",
             f"累计投递：{stats['sent_records']} 条 | 待上报反馈：{stats['pending_feedback']} 条",
             f"本群开关：{'开启' if cfg['enabled'] else '关闭'} | 读空气自动投放：{'开启' if cfg['ambient_enabled'] else '关闭'}",

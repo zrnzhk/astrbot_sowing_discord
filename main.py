@@ -56,6 +56,7 @@ try:
     from .feedback.collector import FeedbackCollector
     from .migration import MigrationReport, migrate_v1_to_v2
     from .panel import BanshiPanel
+    from .pipeline.ad_filter import normalize_ad_keywords
     from .pipeline.commentary import CommentaryGenerator
     from .pipeline.dedup import Deduplicator
     from .pipeline.filter import MemeFilter
@@ -109,6 +110,7 @@ except ImportError:
     from feedback.collector import FeedbackCollector
     from migration import MigrationReport, migrate_v1_to_v2
     from panel import BanshiPanel
+    from pipeline.ad_filter import normalize_ad_keywords
     from pipeline.commentary import CommentaryGenerator
     from pipeline.dedup import Deduplicator
     from pipeline.filter import MemeFilter
@@ -305,6 +307,33 @@ def _build_onebot_payload_from_event(event: Any, group_id: str) -> Optional[dict
                     data["content"] = nodes
                 if data:
                     segments.append({"type": "forward", "data": data})
+            elif cname == "json":
+                jdata = getattr(comp, "data", None)
+                if jdata is not None:
+                    segments.append({"type": "json", "data": {"data": jdata}})
+            elif cname == "xml":
+                xdata = getattr(comp, "data", None)
+                if xdata is not None:
+                    segments.append({"type": "xml", "data": {"data": xdata}})
+            elif cname == "share":
+                sdata: dict[str, Any] = {}
+                for k in ("url", "title", "content"):
+                    v = str(getattr(comp, k, "") or "").strip()
+                    if v:
+                        sdata[k] = v
+                if sdata:
+                    segments.append({"type": "share", "data": sdata})
+            elif cname == "node":
+                content = getattr(comp, "content", None) or []
+                segments.append({"type": "node", "data": {"content": content}})
+            elif cname == "nodes":
+                nodes = (
+                    getattr(comp, "nodes", None)
+                    or getattr(comp, "content", None)
+                    or []
+                )
+                if nodes:
+                    segments.append({"type": "forward", "data": {"content": nodes}})
         if segments:
             mid = getattr(msg_obj, "message_id", None) or ""
             sender_id = extract_sender_id(event)
@@ -370,6 +399,10 @@ class SowingDiscordPlugin(Star):
         self.source_group_silent: bool = bool(self.config.get("source_group_silent", True))
         self.local_skip_stickers: bool = bool(self.config.get("local_skip_stickers", True))
         self.local_media_only: bool = bool(self.config.get("local_media_only", False))
+        self.local_filter_ads: bool = bool(self.config.get("local_filter_ads", True))
+        self.ad_filter_keywords: list[str] = normalize_ad_keywords(
+            self.config.get("ad_filter_keywords") or []
+        )
 
         self.default_group_settings: dict[str, Any] = {
             "enabled": True,
@@ -389,7 +422,10 @@ class SowingDiscordPlugin(Star):
 
         # 5. Pipeline, Sink, Ambient AirReader, Feedback
         self.dedup = Deduplicator(self.db)
-        self.meme_filter = MemeFilter()
+        self.meme_filter = MemeFilter(
+            filter_ads=self.local_filter_ads,
+            ad_keywords=self.ad_filter_keywords,
+        )
         self.commentary = CommentaryGenerator(
             context=context,
             timeout_sec=float(self.config.get("llm_timeout_sec", 5.0)),
@@ -446,6 +482,8 @@ class SowingDiscordPlugin(Star):
             delivery_mode=self.delivery_mode,
             schedule_interval_sec=self.schedule_interval_sec,
             local_capture_mode=self.local_capture_mode,
+            local_filter_ads=self.local_filter_ads,
+            ad_filter_keywords=self.ad_filter_keywords,
         )
         self.pull_rate_limiter = CommandRateLimiter(
             user_cooldown_sec=float(self.config.get("manual_pull_user_cooldown_sec", 10.0)),
@@ -564,6 +602,8 @@ class SowingDiscordPlugin(Star):
                 media_cache=self.media_cache,
                 skip_stickers=self.local_skip_stickers,
                 media_only=self.local_media_only,
+                filter_ads=self.local_filter_ads,
+                ad_keywords=self.ad_filter_keywords,
             )
             self.sources.append(self.local_onebot_source)
 
@@ -723,6 +763,8 @@ class SowingDiscordPlugin(Star):
                     media_cache=self.media_cache,
                     skip_stickers=self.local_skip_stickers,
                     media_only=self.local_media_only,
+                    filter_ads=self.local_filter_ads,
+                    ad_keywords=self.ad_filter_keywords,
                 )
                 self.sources.append(self.local_onebot_source)
                 self.manual_pull_handler.sources = list(self.sources)
@@ -734,6 +776,8 @@ class SowingDiscordPlugin(Star):
             self.local_onebot_source.media_cache = self.media_cache
             self.local_onebot_source.skip_stickers = self.local_skip_stickers
             self.local_onebot_source.media_only = self.local_media_only
+            self.local_onebot_source.filter_ads = self.local_filter_ads
+            self.local_onebot_source.ad_keywords = list(self.ad_filter_keywords)
             self.local_onebot_source.enabled = bool(normalized)
 
     def _sync_official_hub_from_config(self, enabled: bool) -> None:
@@ -826,6 +870,8 @@ class SowingDiscordPlugin(Star):
             "source_group_silent": self.source_group_silent,
             "local_skip_stickers": self.local_skip_stickers,
             "local_media_only": self.local_media_only,
+            "local_filter_ads": self.local_filter_ads,
+            "ad_filter_keywords": list(self.ad_filter_keywords),
             "local_emoji_threshold": int(self.config.get("local_emoji_threshold", 3)),
             "quiet_hours": str(self.config.get("quiet_hours", "") or ""),
             "qq_native_forward": bool(self.config.get("qq_native_forward", True)),
@@ -876,6 +922,20 @@ class SowingDiscordPlugin(Star):
             self.local_media_only = new_media
             self.config["local_media_only"] = new_media
 
+        if "local_filter_ads" in updates:
+            new_filter_ads = bool(updates["local_filter_ads"])
+            if new_filter_ads != self.local_filter_ads:
+                clear_latest_cache = True
+            self.local_filter_ads = new_filter_ads
+            self.config["local_filter_ads"] = new_filter_ads
+
+        if "ad_filter_keywords" in updates:
+            new_kws = normalize_ad_keywords(updates["ad_filter_keywords"])
+            if new_kws != self.ad_filter_keywords:
+                clear_latest_cache = True
+            self.ad_filter_keywords = new_kws
+            self.config["ad_filter_keywords"] = list(new_kws)
+
         if clear_latest_cache and self.local_onebot_source is not None:
             self.local_onebot_source._latest_items.clear()
 
@@ -910,11 +970,15 @@ class SowingDiscordPlugin(Star):
             self.config["llm_comment_prob"] = prob
             self.default_group_settings["llm_comment_prob"] = prob
 
+        self.meme_filter.filter_ads = self.local_filter_ads
+        self.meme_filter.ad_keywords = list(self.ad_filter_keywords)
         self.manual_pull_handler.default_group_settings = dict(self.default_group_settings)
         self.admin_handler.default_group_settings = dict(self.default_group_settings)
         self.admin_handler.delivery_mode = self.delivery_mode
         self.admin_handler.schedule_interval_sec = self.schedule_interval_sec
         self.admin_handler.local_capture_mode = self.local_capture_mode
+        self.admin_handler.local_filter_ads = self.local_filter_ads
+        self.admin_handler.ad_filter_keywords = list(self.ad_filter_keywords)
         self._sync_local_source_from_config()
         self.persist_config()
         self._schedule_wake.set()

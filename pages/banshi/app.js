@@ -114,9 +114,11 @@ function renderStatus() {
   capState.textContent = st.last_capture_error ? "异常" : isLatest ? "最新消息" : "贴表情";
   capState.dataset.tone = st.last_capture_error ? "error" : st.onebot_count > 0 ? "good" : "warn";
   const lastCap = timestamp(st.last_capture_at);
+  const adFiltered = Number(st.ad_filtered_count) || 0;
+  const adSuffix = adFiltered > 0 ? ` · 已滤广告 ${adFiltered}` : "";
   get("capture-detail").textContent = lastCap
-    ? `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0} · 上次 ${dates.format(lastCap)}`
-    : `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0} · 等待拉取`;
+    ? `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0}${adSuffix} · 上次 ${dates.format(lastCap)}`
+    : `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0}${adSuffix} · 等待拉取`;
   const capErr = get("capture-error");
   capErr.textContent = st.last_capture_error || "";
   capErr.hidden = !st.last_capture_error;
@@ -246,6 +248,10 @@ function syncCaptureModeVisibility() {
   get("emoji-threshold-field").hidden = checked?.value !== "emoji_like";
 }
 
+function syncAdFilterVisibility() {
+  get("ad-keywords-field").hidden = !get("local-filter-ads").checked;
+}
+
 function renderSettings() {
   const cfg = data.settings ?? {};
   const dm = settingsForm.querySelector(`input[name="delivery_mode"][value="${cfg.delivery_mode === "ambient" ? "ambient" : "schedule"}"]`);
@@ -258,9 +264,12 @@ function renderSettings() {
   get("source-group-silent").checked = cfg.source_group_silent !== false;
   get("local-skip-stickers").checked = cfg.local_skip_stickers !== false;
   get("local-media-only").checked = Boolean(cfg.local_media_only);
+  get("local-filter-ads").checked = cfg.local_filter_ads !== false;
+  get("ad-filter-keywords").value = (cfg.ad_filter_keywords ?? []).join("\n");
   get("qq-native-forward").checked = Boolean(cfg.qq_native_forward);
   get("official-hub-enabled").checked = Boolean(cfg.official_hub_enabled);
   syncCaptureModeVisibility();
+  syncAdFilterVisibility();
 }
 
 function renderLatest() {
@@ -439,6 +448,7 @@ groupForm.addEventListener("submit", (event) => {
 settingsForm.querySelectorAll('input[name="local_capture_mode"]').forEach((radio) => {
   radio.addEventListener("change", syncCaptureModeVisibility);
 });
+get("local-filter-ads").addEventListener("change", syncAdFilterVisibility);
 
 settingsForm.querySelectorAll(".preset-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -461,6 +471,11 @@ settingsForm.addEventListener("submit", (event) => {
       source_group_silent: get("source-group-silent").checked,
       local_skip_stickers: get("local-skip-stickers").checked,
       local_media_only: get("local-media-only").checked,
+      local_filter_ads: get("local-filter-ads").checked,
+      ad_filter_keywords: get("ad-filter-keywords").value
+        .split(/[\r\n,，;；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
       qq_native_forward: get("qq-native-forward").checked,
       official_hub_enabled: get("official-hub-enabled").checked,
     };

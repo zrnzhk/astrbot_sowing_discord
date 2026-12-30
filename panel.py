@@ -87,6 +87,12 @@ class BanshiPanel:
             "schedule_interval_sec": self.plugin.schedule_interval_sec,
             "local_capture_mode": self.plugin.local_capture_mode,
             "source_group_silent": self.plugin.source_group_silent,
+            "local_filter_ads": self.plugin.local_filter_ads,
+            "ad_filtered_count": (
+                getattr(self.plugin.local_onebot_source, "ad_filtered_count", 0)
+                if self.plugin.local_onebot_source is not None
+                else 0
+            ),
             "onebot_count": len(instances),
             "cached_items": stats["cached_items"],
             "sent_records": stats["sent_records"],
@@ -169,6 +175,18 @@ class BanshiPanel:
             if type(payload["local_media_only"]) is not bool:
                 raise ValueError("仅搬图片与转发开关须为布尔值。")
             updates["local_media_only"] = payload["local_media_only"]
+        if "local_filter_ads" in payload:
+            if type(payload["local_filter_ads"]) is not bool:
+                raise ValueError("广告过滤开关须为布尔值。")
+            updates["local_filter_ads"] = payload["local_filter_ads"]
+        if "ad_filter_keywords" in payload:
+            raw_kws = payload["ad_filter_keywords"]
+            if isinstance(raw_kws, str):
+                updates["ad_filter_keywords"] = raw_kws
+            elif isinstance(raw_kws, list) and all(isinstance(k, str) for k in raw_kws):
+                updates["ad_filter_keywords"] = raw_kws
+            else:
+                raise ValueError("自定义广告屏蔽词须为字符串或字符串列表。")
         if "local_emoji_threshold" in payload:
             raw_th = payload["local_emoji_threshold"]
             if isinstance(raw_th, bool):

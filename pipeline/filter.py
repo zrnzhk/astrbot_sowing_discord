@@ -6,8 +6,10 @@ from typing import Iterable, Optional
 
 try:
     from ..models.meme import MemeItem
+    from .ad_filter import is_ad_meme_item, normalize_ad_keywords
 except ImportError:
     from models.meme import MemeItem
+    from pipeline.ad_filter import is_ad_meme_item, normalize_ad_keywords
 
 
 def _norm_tags(tags: Iterable[str]) -> set[str]:
@@ -15,7 +17,16 @@ def _norm_tags(tags: Iterable[str]) -> set[str]:
 
 
 class MemeFilter:
-    """Stateless filter enforcing per-group NSFW cap, tag lists, and block types."""
+    """Stateless filter enforcing per-group NSFW cap, tag lists, block types, and ad filtering."""
+
+    def __init__(
+        self,
+        *,
+        filter_ads: bool = True,
+        ad_keywords: Iterable[str] = (),
+    ):
+        self.filter_ads = bool(filter_ads)
+        self.ad_keywords: list[str] = normalize_ad_keywords(ad_keywords)
 
     def matches(
         self,
@@ -28,6 +39,8 @@ class MemeFilter:
         allowed_block_types: Optional[set[str]] = None,
         blocked_block_types: Optional[set[str]] = None,
         allow_video_file: bool = False,
+        filter_ads: Optional[bool] = None,
+        ad_keywords: Optional[Iterable[str]] = None,
     ) -> bool:
         if item.nsfw_level > int(max_nsfw):
             return False
@@ -41,6 +54,14 @@ class MemeFilter:
             return False
         if allowed_block_types is not None and not item_types.issubset(allowed_block_types):
             return False
+
+        effective_filter_ads = self.filter_ads if filter_ads is None else bool(filter_ads)
+        if effective_filter_ads:
+            effective_keywords = (
+                self.ad_keywords if ad_keywords is None else normalize_ad_keywords(ad_keywords)
+            )
+            if is_ad_meme_item(item, custom_keywords=effective_keywords).is_ad:
+                return False
 
         item_tags = _norm_tags(item.tags)
         blocked = _norm_tags(blocked_tags)
@@ -69,6 +90,8 @@ class MemeFilter:
         allowed_block_types: Optional[set[str]] = None,
         blocked_block_types: Optional[set[str]] = None,
         allow_video_file: bool = False,
+        filter_ads: Optional[bool] = None,
+        ad_keywords: Optional[Iterable[str]] = None,
     ) -> list[MemeItem]:
         return [
             item
@@ -82,5 +105,7 @@ class MemeFilter:
                 allowed_block_types=allowed_block_types,
                 blocked_block_types=blocked_block_types,
                 allow_video_file=allow_video_file,
+                filter_ads=filter_ads,
+                ad_keywords=ad_keywords,
             )
         ]

@@ -149,8 +149,15 @@
                     <label class="check-label"><input id="source-group-silent" type="checkbox">源群绝对禁言（只采集不发言）</label>
                     <label class="check-label"><input id="local-skip-stickers" type="checkbox">过滤 QQ 表情包（动画表情）</label>
                     <label class="check-label"><input id="local-media-only" type="checkbox">仅搬图片与合并转发（忽略纯文字）</label>
+                    <label class="check-label"><input id="local-filter-ads" type="checkbox">过滤广告消息（淘宝/京东链接、口令与推广转发）</label>
                     <label class="check-label"><input id="qq-native-forward" type="checkbox">优先 QQ 原生合并转发</label>
                     <label class="check-label"><input id="official-hub-enabled" type="checkbox">启用官方公益 Hub</label>
+                  </div>
+
+                  <div id="ad-keywords-field" class="field">
+                    <label for="ad-filter-keywords">自定义广告屏蔽关键词/域名（可选）</label>
+                    <textarea id="ad-filter-keywords" rows="2" placeholder="每行或用逗号分隔一个额外屏蔽词或域名，如：某推广域名.com、内部优惠"></textarea>
+                    <p class="muted">内置已覆盖淘宝/天猫/京东/拼多多链接与短链（tb.cn、u.jd.com、3.cn）、淘口令及电商小程序卡片，不区分大小写。</p>
                   </div>
 
                   <div class="form-actions">

@@ -206,6 +206,7 @@ input:not([type="radio"], [type="checkbox"]), textarea, select {
   padding: 8px 10px;
 }
 input::placeholder, textarea::placeholder { color: var(--muted); }
+textarea { resize: vertical; }
 .inline-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .preset-btn { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-raised); color: var(--accent); font-size: .82rem; font-weight: 600; }

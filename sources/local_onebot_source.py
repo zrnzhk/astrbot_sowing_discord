@@ -25,6 +25,11 @@ try:
         MemeBlock,
         MemeItem,
     )
+    from ..pipeline.ad_filter import (
+        detect_ad_in_onebot_segments,
+        is_ad_meme_item,
+        normalize_ad_keywords,
+    )
     from ..storage.db import SowingDB
     from ..utils.host_compat import normalize_chat_node
     from ..utils.net_safety import is_public_http_url_literal
@@ -36,6 +41,11 @@ except ImportError:
         MemeAttribution,
         MemeBlock,
         MemeItem,
+    )
+    from pipeline.ad_filter import (
+        detect_ad_in_onebot_segments,
+        is_ad_meme_item,
+        normalize_ad_keywords,
     )
     from storage.db import SowingDB
     from utils.host_compat import normalize_chat_node
@@ -234,6 +244,8 @@ class LocalOneBotSource(BaseSource):
         media_cache: Optional[Any] = None,
         skip_stickers: bool = True,
         media_only: bool = False,
+        filter_ads: bool = True,
+        ad_keywords: Iterable[str] = (),
         enabled: bool = True,
         max_tracked_messages: int = 5000,
     ):
@@ -248,6 +260,9 @@ class LocalOneBotSource(BaseSource):
         self.media_cache = media_cache
         self.skip_stickers = bool(skip_stickers)
         self.media_only = bool(media_only)
+        self.filter_ads = bool(filter_ads)
+        self.ad_keywords: list[str] = normalize_ad_keywords(ad_keywords)
+        self.ad_filtered_count: int = 0
         self.max_tracked_messages = max_tracked_messages
 
         # In-memory bounded state for legacy emoji_like mode
@@ -704,7 +719,7 @@ class LocalOneBotSource(BaseSource):
         except (TypeError, ValueError, OSError):
             dt = datetime.now(timezone.utc)
 
-        return MemeItem(
+        item = MemeItem(
             id=digest,
             source_type="local",
             hub_id="local",
@@ -720,6 +735,116 @@ class LocalOneBotSource(BaseSource):
             published_at=dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             blocks=blocks,
         )
+        if self.filter_ads:
+            ad_match = is_ad_meme_item(item, custom_keywords=self.ad_keywords)
+            if ad_match.is_ad:
+                self.ad_filtered_count += 1
+                logger.info(
+                    "Ad filter skipped message %s in source group %s (%s)",
+                    message_id,
+                    group_id,
+                    ad_match.reason,
+                )
+                return None
+        return item
+
+    async def _expand_forward_nodes_async(
+        self,
+        raw_nodes: list[Any],
+        get_forward_msg: Optional[GetForwardMsgCallable],
+        *,
+        depth: int = 0,
+        max_depth: int = _MAX_CHAT_DEPTH,
+        budget: Optional[list[int]] = None,
+    ) -> list[Any]:
+        """Return shallow-copied forward nodes with nested forward IDs resolved within budget."""
+        if not raw_nodes or get_forward_msg is None or depth >= max_depth:
+            return raw_nodes
+        if budget is None:
+            budget = [5]
+        if budget[0] <= 0:
+            return raw_nodes
+
+        async def _expand_segment_list(seg_list: list[Any], cur_depth: int) -> list[Any]:
+            out_segs: list[Any] = []
+            for seg in seg_list:
+                if (
+                    isinstance(seg, dict)
+                    and str(seg.get("type") or "").lower() == "forward"
+                    and budget[0] > 0
+                    and cur_depth < max_depth
+                ):
+                    sdata = seg.get("data") if isinstance(seg.get("data"), dict) else {}
+                    inner = sdata.get("content") or sdata.get("messages") or []
+                    if isinstance(inner, list) and inner:
+                        expanded_inner = await self._expand_forward_nodes_async(
+                            inner,
+                            get_forward_msg,
+                            depth=cur_depth + 1,
+                            max_depth=max_depth,
+                            budget=budget,
+                        )
+                        out_segs.append(
+                            {**seg, "data": {**sdata, "content": expanded_inner}}
+                        )
+                        continue
+                    fid = str(sdata.get("id") or "").strip()
+                    if fid:
+                        budget[0] -= 1
+                        fetched_nodes: list[Any] = []
+                        try:
+                            fetched = get_forward_msg(fid)
+                            if inspect.isawaitable(fetched):
+                                fetched = await fetched
+                            if isinstance(fetched, list):
+                                fetched_nodes = fetched
+                        except Exception as exc:
+                            logger.warning(
+                                "get_forward_msg(%s) failed during nested expand: %s",
+                                fid,
+                                exc,
+                            )
+                        if fetched_nodes:
+                            expanded_inner = await self._expand_forward_nodes_async(
+                                fetched_nodes,
+                                get_forward_msg,
+                                depth=cur_depth + 1,
+                                max_depth=max_depth,
+                                budget=budget,
+                            )
+                            out_segs.append(
+                                {**seg, "data": {**sdata, "content": expanded_inner}}
+                            )
+                            continue
+                out_segs.append(seg)
+            return out_segs
+
+        out_nodes: list[Any] = []
+        for node in raw_nodes:
+            if not isinstance(node, dict):
+                out_nodes.append(node)
+                continue
+            if str(node.get("type") or "").lower() == "node" and isinstance(
+                node.get("data"), dict
+            ):
+                ndata = node["data"]
+                key = "content" if isinstance(ndata.get("content"), list) else (
+                    "message" if isinstance(ndata.get("message"), list) else ""
+                )
+                if key:
+                    expanded_list = await _expand_segment_list(ndata[key], depth)
+                    out_nodes.append({**node, "data": {**ndata, key: expanded_list}})
+                    continue
+            elif isinstance(node.get("content"), list):
+                expanded_list = await _expand_segment_list(node["content"], depth)
+                out_nodes.append({**node, "content": expanded_list})
+                continue
+            elif isinstance(node.get("message"), list):
+                expanded_list = await _expand_segment_list(node["message"], depth)
+                out_nodes.append({**node, "message": expanded_list})
+                continue
+            out_nodes.append(node)
+        return out_nodes
 
     def _parse_onebot_message(
         self, group_id: str, message_id: str, msg_payload: dict[str, Any]
@@ -730,6 +855,20 @@ class LocalOneBotSource(BaseSource):
             segments = [{"type": "text", "data": {"text": segments}}]
         if not isinstance(segments, list):
             return None
+
+        if self.filter_ads:
+            ad_match = detect_ad_in_onebot_segments(
+                segments, custom_keywords=self.ad_keywords
+            )
+            if ad_match.is_ad:
+                self.ad_filtered_count += 1
+                logger.info(
+                    "Ad filter skipped message %s in source group %s (%s)",
+                    message_id,
+                    group_id,
+                    ad_match.reason,
+                )
+                return None
 
         blocks: list[MemeBlock] = []
         text_parts: list[str] = []
@@ -784,9 +923,68 @@ class LocalOneBotSource(BaseSource):
         if not isinstance(segments, list):
             return None
 
+        # Pass 1: expand forward segments once and run ad filter BEFORE downloading any images.
+        expanded_segments: list[Any] = []
+        expanded_forwards: dict[int, list[Any]] = {}
+        fwd_budget = [5]
+        for idx, seg in enumerate(segments):
+            if not isinstance(seg, dict):
+                expanded_segments.append(seg)
+                continue
+            stype = str(seg.get("type", "")).lower()
+            sdata = seg.get("data") if isinstance(seg.get("data"), dict) else {}
+            if stype == "forward":
+                raw_nodes: Any = sdata.get("content") or sdata.get("messages") or []
+                if not raw_nodes and get_forward_msg is not None:
+                    fid = str(sdata.get("id") or "").strip()
+                    if fid:
+                        try:
+                            fetched = get_forward_msg(fid)
+                            if inspect.isawaitable(fetched):
+                                fetched = await fetched
+                            if isinstance(fetched, list):
+                                raw_nodes = fetched
+                        except Exception as exc:
+                            logger.warning(
+                                "get_forward_msg(%s) failed in LocalOneBotSource: %s",
+                                fid,
+                                exc,
+                            )
+                if isinstance(raw_nodes, list) and raw_nodes:
+                    raw_nodes = await self._expand_forward_nodes_async(
+                        raw_nodes,
+                        get_forward_msg,
+                        depth=0,
+                        max_depth=_MAX_CHAT_DEPTH,
+                        budget=fwd_budget,
+                    )
+                    expanded_forwards[idx] = raw_nodes
+                    expanded_segments.append(
+                        {**seg, "data": {**sdata, "content": raw_nodes}}
+                    )
+                else:
+                    expanded_segments.append(seg)
+            else:
+                expanded_segments.append(seg)
+
+        if self.filter_ads:
+            ad_match = detect_ad_in_onebot_segments(
+                expanded_segments, custom_keywords=self.ad_keywords
+            )
+            if ad_match.is_ad:
+                self.ad_filtered_count += 1
+                logger.info(
+                    "Ad filter skipped message %s in source group %s (%s)",
+                    message_id,
+                    group_id,
+                    ad_match.reason,
+                )
+                return None
+
+        # Pass 2: build blocks and cache images only for non-ad messages.
         blocks: list[MemeBlock] = []
         text_parts: list[str] = []
-        for seg in segments:
+        for idx, seg in enumerate(segments):
             if not isinstance(seg, dict):
                 continue
             stype = str(seg.get("type", ""))
@@ -832,22 +1030,7 @@ class LocalOneBotSource(BaseSource):
                     )
                 )
             elif stype == "forward":
-                raw_nodes: Any = sdata.get("content") or sdata.get("messages") or []
-                if not raw_nodes and get_forward_msg is not None:
-                    fid = str(sdata.get("id") or "").strip()
-                    if fid:
-                        try:
-                            fetched = get_forward_msg(fid)
-                            if inspect.isawaitable(fetched):
-                                fetched = await fetched
-                            if isinstance(fetched, list):
-                                raw_nodes = fetched
-                        except Exception as exc:
-                            logger.warning(
-                                "get_forward_msg(%s) failed in LocalOneBotSource: %s",
-                                fid,
-                                exc,
-                            )
+                raw_nodes = expanded_forwards.get(idx) or []
                 if isinstance(raw_nodes, list) and raw_nodes:
                     chat_nodes = _build_chat_nodes_from_raw(raw_nodes)
                     if chat_nodes:
