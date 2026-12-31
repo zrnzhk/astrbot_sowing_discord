@@ -6,7 +6,7 @@ from typing import Any, Optional, Sequence
 
 try:
     from ..ambient.air_reader import AirReader, parse_quiet_hours
-    from ..astrbot_compat import format_public_url_for_platform, is_qq_official_platform
+    from ..astrbot_compat import is_qq_official_platform
     from ..migration import MigrationReport
     from ..models.meme import VALID_NSFW_LEVELS
     from ..sources.base import BaseSource
@@ -14,7 +14,7 @@ try:
     from ..storage.db import SowingDB
 except ImportError:
     from ambient.air_reader import AirReader, parse_quiet_hours
-    from astrbot_compat import format_public_url_for_platform, is_qq_official_platform
+    from astrbot_compat import is_qq_official_platform
     from migration import MigrationReport
     from models.meme import VALID_NSFW_LEVELS
     from sources.base import BaseSource
@@ -139,9 +139,6 @@ class AdminHandler:
             quiet_hours=cfg["quiet_hours"],
             cooldown_sec=int(cfg["cooldown_sec"]),
         )
-        repo_url = format_public_url_for_platform(
-            "https://github.com/zrnzhk/astrbot_sowing_discord", platform_name
-        )
         mode_label = (
             f"定时模式（每 {self.schedule_interval_sec} 秒）"
             if self.delivery_mode == "schedule"
@@ -178,7 +175,6 @@ class AdminHandler:
             f"本群分级上限：{_NSFW_LABELS.get(int(cfg['max_nsfw']), str(cfg['max_nsfw']))}",
             f"本群屏蔽标签：{', '.join(cfg['blocked_tags']) if cfg['blocked_tags'] else '无'}",
             f"当前读空气状态：{air.state.value}（{air.reason}）",
-            f"项目主页：{repo_url}",
         ]
         if self.migration_report and self.migration_report.migrated:
             lines.append(f"【迁移提示】{self.migration_report.summary}")

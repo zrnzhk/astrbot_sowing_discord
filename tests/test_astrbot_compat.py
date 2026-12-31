@@ -1021,7 +1021,7 @@ async def test_qq_official_passive_delivery_webp_transcode_url_defang_and_openid
                 is_authorized=False,
                 platform_name="qq_official",
             )
-            assert "github(.)com/zrnzhk/astrbot_sowing_discord" in status_text
+            assert "搬史 v2 史库状态" in status_text
             assert "https://" not in status_text
 
             unauth_text = plugin.admin_handler.handle(

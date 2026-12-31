@@ -1222,7 +1222,7 @@ async def test_real_qq_official_adapter_end_to_end_pipeline(
         assert group_api_posts[0]["msg_type"] == 7
         assert "官方Bot锐评" in (group_api_posts[0].get("content") or "")
 
-        # 2. `@Bot /史库 状态` -> 域名圆点自动脱敏为 `github(.)com/zrnzhk/astrbot_sowing_discord`，避免未备案链接拦截
+        # 2. `@Bot /史库 状态` -> 仅返回运行状态，不含外链主页，避免未备案链接拦截
         await _dispatch_qq_official_group_msg(
             {
                 "id": "ROBOT1.0_TRIGGER_STATUS",
@@ -1242,7 +1242,7 @@ async def test_real_qq_official_adapter_end_to_end_pipeline(
         status_body = status_payload.get("content") or str(
             status_payload.get("markdown") or ""
         )
-        assert "github(.)com/zrnzhk/astrbot_sowing_discord" in status_body
+        assert "搬史 v2 史库状态" in status_body
         assert "https://" not in status_body
 
         # 3. 引用图文 `@Bot /投稿 #官方Bot 群友神回复`（QQ 官方 message_type=103 引用载荷）
