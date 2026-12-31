@@ -476,7 +476,14 @@ class TestLocalOneBotAdFilter(unittest.IsolatedAsyncioTestCase):
         good_msg = {
             "message_id": "m_good",
             "time": 100,
-            "message": [{"type": "text", "data": {"text": "正经群聊笑话"}}],
+            "message": [
+                {
+                    "type": "text",
+                    "data": {
+                        "text": "正经群聊笑话：今天去买水果老板说这瓜保熟，我问不熟咋办，他当场劈歪把秤砸了"
+                    },
+                }
+            ],
         }
 
         async def fake_history(_gid: str, count: int = 20) -> list[dict[str, Any]]:
@@ -517,7 +524,18 @@ class TestLocalOneBotAdFilter(unittest.IsolatedAsyncioTestCase):
             assert plugin.local_onebot_source is not None
             await plugin.local_onebot_source.capture_latest_message(
                 "10001",
-                {"message_id": "ok1", "time": 100, "message": [{"type": "text", "data": {"text": "hello"}}]},
+                {
+                    "message_id": "ok1",
+                    "time": 100,
+                    "message": [
+                        {
+                            "type": "text",
+                            "data": {
+                                "text": "刚才去买水果老板拍着胸脯说这瓜肯定保熟，我问不熟咋办，他当场劈歪把秤砸了"
+                            },
+                        }
+                    ],
+                },
             )
             self.assertEqual(len(plugin.local_onebot_source.get_latest_items()), 1)
 

@@ -60,6 +60,7 @@ try:
     from .pipeline.commentary import CommentaryGenerator
     from .pipeline.dedup import Deduplicator
     from .pipeline.filter import MemeFilter
+    from .pipeline.text_filter import DEFAULT_LOCAL_MIN_TEXT_LENGTH, DailyChatJudge
     from .sinks.astrbot_sink import AstrBotSink
     from .sinks.media_cache import MediaCache
     from .sources.base import BaseSource
@@ -114,6 +115,7 @@ except ImportError:
     from pipeline.commentary import CommentaryGenerator
     from pipeline.dedup import Deduplicator
     from pipeline.filter import MemeFilter
+    from pipeline.text_filter import DEFAULT_LOCAL_MIN_TEXT_LENGTH, DailyChatJudge
     from sinks.astrbot_sink import AstrBotSink
     from sinks.media_cache import MediaCache
     from sources.base import BaseSource
@@ -291,8 +293,27 @@ def _build_onebot_payload_from_event(event: Any, group_id: str) -> Optional[dict
                     or getattr(comp, "path", "")
                     or ""
                 ).strip()
+                img_data: dict[str, Any] = {}
                 if url:
-                    segments.append({"type": "image", "data": {"url": url}})
+                    img_data["url"] = url
+                for attr in ("sub_type", "subType", "summary", "emoji_id", "emoji_package_id"):
+                    val = getattr(comp, attr, None)
+                    if val is not None and str(val).strip() != "":
+                        img_data[attr] = val
+                if img_data:
+                    segments.append({"type": "image", "data": img_data})
+            elif cname == "reply":
+                segments.append(
+                    {
+                        "type": "reply",
+                        "data": {"id": str(getattr(comp, "id", "") or "").strip()},
+                    }
+                )
+            elif cname == "at":
+                qq_val = str(
+                    getattr(comp, "qq", "") or getattr(comp, "target", "") or ""
+                ).strip()
+                segments.append({"type": "at", "data": {"qq": qq_val}})
             elif cname == "forward":
                 fid = str(getattr(comp, "id", "") or "").strip()
                 nodes = (
@@ -398,10 +419,28 @@ class SowingDiscordPlugin(Star):
         self.local_capture_mode: str = raw_capture_mode if raw_capture_mode in ("latest", "emoji_like") else "latest"
         self.source_group_silent: bool = bool(self.config.get("source_group_silent", True))
         self.local_skip_stickers: bool = bool(self.config.get("local_skip_stickers", True))
+        self.local_filter_daily_chat: bool = bool(
+            self.config.get("local_filter_daily_chat", True)
+        )
         self.local_media_only: bool = bool(self.config.get("local_media_only", False))
+        raw_min_len = self.config.get(
+            "local_min_text_length", DEFAULT_LOCAL_MIN_TEXT_LENGTH
+        )
+        if raw_min_len is None or isinstance(raw_min_len, bool):
+            parsed_min_len = DEFAULT_LOCAL_MIN_TEXT_LENGTH
+        else:
+            try:
+                parsed_min_len = int(raw_min_len)
+            except (TypeError, ValueError):
+                parsed_min_len = DEFAULT_LOCAL_MIN_TEXT_LENGTH
+        self.local_min_text_length: int = max(0, min(2000, parsed_min_len))
         self.local_filter_ads: bool = bool(self.config.get("local_filter_ads", True))
         self.ad_filter_keywords: list[str] = normalize_ad_keywords(
             self.config.get("ad_filter_keywords") or []
+        )
+        self.chat_judge = DailyChatJudge(
+            context=context,
+            timeout_sec=float(self.config.get("llm_timeout_sec", 5.0)),
         )
 
         self.default_group_settings: dict[str, Any] = {
@@ -425,6 +464,10 @@ class SowingDiscordPlugin(Star):
         self.meme_filter = MemeFilter(
             filter_ads=self.local_filter_ads,
             ad_keywords=self.ad_filter_keywords,
+            local_media_only=self.local_media_only,
+            local_filter_daily_chat=self.local_filter_daily_chat,
+            local_min_text_length=self.local_min_text_length,
+            chat_judge=self.chat_judge,
         )
         self.commentary = CommentaryGenerator(
             context=context,
@@ -457,6 +500,8 @@ class SowingDiscordPlugin(Star):
             sources=self.sources,
             default_group_settings=self.default_group_settings,
             air_reader=self.air_reader,
+            chat_judge=self.chat_judge,
+            local_filter_daily_chat=self.local_filter_daily_chat,
         )
         primary_hub = self._get_submit_hub()
         allowed_local_dirs = [
@@ -484,6 +529,9 @@ class SowingDiscordPlugin(Star):
             local_capture_mode=self.local_capture_mode,
             local_filter_ads=self.local_filter_ads,
             ad_filter_keywords=self.ad_filter_keywords,
+            local_filter_daily_chat=self.local_filter_daily_chat,
+            local_media_only=self.local_media_only,
+            local_min_text_length=self.local_min_text_length,
         )
         self.pull_rate_limiter = CommandRateLimiter(
             user_cooldown_sec=float(self.config.get("manual_pull_user_cooldown_sec", 10.0)),
@@ -602,6 +650,9 @@ class SowingDiscordPlugin(Star):
                 media_cache=self.media_cache,
                 skip_stickers=self.local_skip_stickers,
                 media_only=self.local_media_only,
+                filter_daily_chat=self.local_filter_daily_chat,
+                min_text_length=self.local_min_text_length,
+                chat_judge=self.chat_judge,
                 filter_ads=self.local_filter_ads,
                 ad_keywords=self.ad_filter_keywords,
             )
@@ -763,6 +814,9 @@ class SowingDiscordPlugin(Star):
                     media_cache=self.media_cache,
                     skip_stickers=self.local_skip_stickers,
                     media_only=self.local_media_only,
+                    filter_daily_chat=self.local_filter_daily_chat,
+                    min_text_length=self.local_min_text_length,
+                    chat_judge=self.chat_judge,
                     filter_ads=self.local_filter_ads,
                     ad_keywords=self.ad_filter_keywords,
                 )
@@ -776,6 +830,9 @@ class SowingDiscordPlugin(Star):
             self.local_onebot_source.media_cache = self.media_cache
             self.local_onebot_source.skip_stickers = self.local_skip_stickers
             self.local_onebot_source.media_only = self.local_media_only
+            self.local_onebot_source.filter_daily_chat = self.local_filter_daily_chat
+            self.local_onebot_source.min_text_length = self.local_min_text_length
+            self.local_onebot_source.chat_judge = self.chat_judge
             self.local_onebot_source.filter_ads = self.local_filter_ads
             self.local_onebot_source.ad_keywords = list(self.ad_filter_keywords)
             self.local_onebot_source.enabled = bool(normalized)
@@ -869,7 +926,9 @@ class SowingDiscordPlugin(Star):
             "local_capture_mode": self.local_capture_mode,
             "source_group_silent": self.source_group_silent,
             "local_skip_stickers": self.local_skip_stickers,
+            "local_filter_daily_chat": self.local_filter_daily_chat,
             "local_media_only": self.local_media_only,
+            "local_min_text_length": self.local_min_text_length,
             "local_filter_ads": self.local_filter_ads,
             "ad_filter_keywords": list(self.ad_filter_keywords),
             "local_emoji_threshold": int(self.config.get("local_emoji_threshold", 3)),
@@ -915,12 +974,31 @@ class SowingDiscordPlugin(Star):
             self.local_skip_stickers = new_skip
             self.config["local_skip_stickers"] = new_skip
 
+        if "local_filter_daily_chat" in updates:
+            new_filter_chat = bool(updates["local_filter_daily_chat"])
+            if new_filter_chat != self.local_filter_daily_chat:
+                clear_latest_cache = True
+            self.local_filter_daily_chat = new_filter_chat
+            self.config["local_filter_daily_chat"] = new_filter_chat
+
         if "local_media_only" in updates:
             new_media = bool(updates["local_media_only"])
             if new_media != self.local_media_only:
                 clear_latest_cache = True
             self.local_media_only = new_media
             self.config["local_media_only"] = new_media
+
+        if "local_min_text_length" in updates:
+            raw_min_len = updates["local_min_text_length"]
+            if isinstance(raw_min_len, bool):
+                raise ValueError("纯文字最短字数须为整数。")
+            min_len = int(raw_min_len)
+            if not (0 <= min_len <= 2000):
+                raise ValueError("纯文字最短字数须在 0 到 2000 之间。")
+            if min_len != self.local_min_text_length:
+                clear_latest_cache = True
+            self.local_min_text_length = min_len
+            self.config["local_min_text_length"] = min_len
 
         if "local_filter_ads" in updates:
             new_filter_ads = bool(updates["local_filter_ads"])
@@ -972,13 +1050,20 @@ class SowingDiscordPlugin(Star):
 
         self.meme_filter.filter_ads = self.local_filter_ads
         self.meme_filter.ad_keywords = list(self.ad_filter_keywords)
+        self.meme_filter.local_media_only = self.local_media_only
+        self.meme_filter.local_filter_daily_chat = self.local_filter_daily_chat
+        self.meme_filter.local_min_text_length = self.local_min_text_length
         self.manual_pull_handler.default_group_settings = dict(self.default_group_settings)
+        self.manual_pull_handler.local_filter_daily_chat = self.local_filter_daily_chat
         self.admin_handler.default_group_settings = dict(self.default_group_settings)
         self.admin_handler.delivery_mode = self.delivery_mode
         self.admin_handler.schedule_interval_sec = self.schedule_interval_sec
         self.admin_handler.local_capture_mode = self.local_capture_mode
         self.admin_handler.local_filter_ads = self.local_filter_ads
         self.admin_handler.ad_filter_keywords = list(self.ad_filter_keywords)
+        self.admin_handler.local_filter_daily_chat = self.local_filter_daily_chat
+        self.admin_handler.local_media_only = self.local_media_only
+        self.admin_handler.local_min_text_length = self.local_min_text_length
         self._sync_local_source_from_config()
         self.persist_config()
         self._schedule_wake.set()
@@ -1222,7 +1307,7 @@ class SowingDiscordPlugin(Star):
         get_forward_msg: Optional[Any] = None,
         get_image: Optional[Any] = None,
         self_id: str = "",
-        count: int = 20,
+        count: int = 50,
     ) -> list[Any]:
         """Actively refresh latest message from configured OneBot source groups."""
         if (

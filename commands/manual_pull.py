@@ -14,6 +14,7 @@ try:
     from ..pipeline.commentary import CommentaryGenerator
     from ..pipeline.dedup import Deduplicator
     from ..pipeline.filter import MemeFilter
+    from ..pipeline.text_filter import DailyChatJudge, has_non_text_content
     from ..sinks.astrbot_sink import AstrBotSink, DeliveryResult
     from ..sources.base import BaseSource
     from ..sources.hub_source import HubSource
@@ -25,6 +26,7 @@ except ImportError:
     from pipeline.commentary import CommentaryGenerator
     from pipeline.dedup import Deduplicator
     from pipeline.filter import MemeFilter
+    from pipeline.text_filter import DailyChatJudge, has_non_text_content
     from sinks.astrbot_sink import AstrBotSink, DeliveryResult
     from sources.base import BaseSource
     from sources.hub_source import HubSource
@@ -69,6 +71,8 @@ class ManualPullHandler:
         *,
         default_group_settings: Optional[dict[str, Any]] = None,
         air_reader: Optional[AirReader] = None,
+        chat_judge: Optional[DailyChatJudge] = None,
+        local_filter_daily_chat: bool = False,
     ):
         self.db = db
         self.dedup = dedup
@@ -78,6 +82,8 @@ class ManualPullHandler:
         self.sources = list(sources)
         self.default_group_settings = dict(default_group_settings or {})
         self.air_reader = air_reader
+        self.chat_judge = chat_judge
+        self.local_filter_daily_chat = bool(local_filter_daily_chat)
 
     def _select_candidate(
         self,
@@ -143,6 +149,45 @@ class ManualPullHandler:
                 message="本群已关闭搬史功能，可使用 /史库 开关 开 重新启用。",
             )
 
+        if (
+            self.local_filter_daily_chat
+            and self.chat_judge is not None
+            and item.source_type == "local"
+            and not has_non_text_content(item.blocks)
+        ):
+            origin_label = item.attribution.origin_label if item.attribution else ""
+            if not origin_label.endswith((":emoji_like", ":meme_verified")):
+                combined_text = "\n".join(
+                    b.text for b in item.blocks if b.type == "text" and b.text
+                ).strip()
+                if combined_text:
+                    verdict = await self.chat_judge.judge_pure_text(
+                        combined_text, umo=group_umo
+                    )
+                    if verdict.is_chat:
+                        logger.info(
+                            "Evicting legacy local daily-chat cache item %s (%s)",
+                            item.uid,
+                            verdict.reason,
+                        )
+                        self.db.delete_item(item.uid)
+                        return PullResult(
+                            ok=False,
+                            message="已跳过源群日常聊天缓存条目。",
+                            item=item,
+                        )
+                    if (
+                        verdict.reason == "llm_meme"
+                        and item.attribution is not None
+                        and not origin_label.endswith(":meme_verified")
+                    ):
+                        item.attribution.origin_label = (
+                            f"{origin_label}:meme_verified"
+                            if origin_label
+                            else "source_group:unknown:meme_verified"
+                        )
+                        self.db.upsert_item(item, source_id="local:onebot")
+
         comment = await self.commentary.generate(
             item,
             probability=float(settings.get("llm_comment_prob", 0.0)),
@@ -195,6 +240,7 @@ class ManualPullHandler:
 
         clean_tag = tag.strip() if tag and tag.strip() else None
         last_res: Optional[PullResult] = None
+        evicted_daily_chat = False
         for _ in range(5):
             item = self._select_candidate(group_umo, settings, tag=clean_tag)
             if item is None:
@@ -222,6 +268,9 @@ class ManualPullHandler:
             if res.ok:
                 return res
             err_text = (res.delivery.error if res.delivery else None) or res.message
+            if res.message == "已跳过源群日常聊天缓存条目。":
+                evicted_daily_chat = True
+                continue
             if item.source_type == "local" and _is_expired_local_media_error(err_text):
                 logger.warning(
                     "Evicting stale local item %s due to expired media URL: %s",
@@ -233,4 +282,9 @@ class ManualPullHandler:
                 continue
             return res
 
+        if last_res is None and evicted_daily_chat:
+            return PullResult(
+                ok=False,
+                message="源群近期缓存均为日常聊天，已自动清理，稍后再试~",
+            )
         return last_res or PullResult(ok=False, message="发送失败：连续遇到过期图片缓存，请稍后重试。")

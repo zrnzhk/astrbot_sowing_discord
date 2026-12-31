@@ -30,6 +30,13 @@ try:
         is_ad_meme_item,
         normalize_ad_keywords,
     )
+    from ..pipeline.text_filter import (
+        DEFAULT_LOCAL_MIN_TEXT_LENGTH,
+        DailyChatJudge,
+        evaluate_local_chat_rules,
+        has_non_text_content,
+        is_heuristic_daily_chat,
+    )
     from ..storage.db import SowingDB
     from ..utils.host_compat import normalize_chat_node
     from ..utils.net_safety import is_public_http_url_literal
@@ -46,6 +53,13 @@ except ImportError:
         detect_ad_in_onebot_segments,
         is_ad_meme_item,
         normalize_ad_keywords,
+    )
+    from pipeline.text_filter import (
+        DEFAULT_LOCAL_MIN_TEXT_LENGTH,
+        DailyChatJudge,
+        evaluate_local_chat_rules,
+        has_non_text_content,
+        is_heuristic_daily_chat,
     )
     from storage.db import SowingDB
     from utils.host_compat import normalize_chat_node
@@ -218,6 +232,40 @@ def _is_qq_sticker_segment(sdata: dict[str, Any]) -> bool:
     return False
 
 
+def _has_reply_segment(segments: list[Any], msg_payload: dict[str, Any]) -> bool:
+    """Return True if an OneBot message is a quoted reply."""
+    for seg in segments:
+        if isinstance(seg, dict):
+            stype = str(seg.get("type") or "").lower()
+            if stype == "reply":
+                return True
+            if stype == "text":
+                sdata = seg.get("data") or {}
+                if "[cq:reply," in str(sdata.get("text") or "").lower():
+                    return True
+    raw_msg = msg_payload.get("raw_message")
+    if isinstance(raw_msg, str) and "[cq:reply," in raw_msg.lower():
+        return True
+    return False
+
+
+def _has_at_segment(segments: list[Any], msg_payload: dict[str, Any]) -> bool:
+    """Return True if an OneBot message contains an @mention segment."""
+    for seg in segments:
+        if isinstance(seg, dict):
+            stype = str(seg.get("type") or "").lower()
+            if stype == "at":
+                return True
+            if stype == "text":
+                sdata = seg.get("data") or {}
+                if "[cq:at," in str(sdata.get("text") or "").lower():
+                    return True
+    raw_msg = msg_payload.get("raw_message")
+    if isinstance(raw_msg, str) and "[cq:at," in raw_msg.lower():
+        return True
+    return False
+
+
 class LocalOneBotSource(BaseSource):
     """
     Local OneBot v11 source group collector.
@@ -244,6 +292,10 @@ class LocalOneBotSource(BaseSource):
         media_cache: Optional[Any] = None,
         skip_stickers: bool = True,
         media_only: bool = False,
+        filter_daily_chat: bool = True,
+        min_text_length: int = DEFAULT_LOCAL_MIN_TEXT_LENGTH,
+        chat_judge: Optional[DailyChatJudge] = None,
+        max_llm_checks_per_scan: int = 3,
         filter_ads: bool = True,
         ad_keywords: Iterable[str] = (),
         enabled: bool = True,
@@ -260,9 +312,14 @@ class LocalOneBotSource(BaseSource):
         self.media_cache = media_cache
         self.skip_stickers = bool(skip_stickers)
         self.media_only = bool(media_only)
+        self.filter_daily_chat = bool(filter_daily_chat)
+        self.min_text_length = max(0, int(min_text_length))
+        self.chat_judge = chat_judge
+        self.max_llm_checks_per_scan = max(1, int(max_llm_checks_per_scan))
         self.filter_ads = bool(filter_ads)
         self.ad_keywords: list[str] = normalize_ad_keywords(ad_keywords)
         self.ad_filtered_count: int = 0
+        self.daily_chat_filtered_count: int = 0
         self.max_tracked_messages = max_tracked_messages
 
         # In-memory bounded state for legacy emoji_like mode
@@ -270,6 +327,10 @@ class LocalOneBotSource(BaseSource):
         self._captured: OrderedDict[tuple[str, str], bool] = OrderedDict()
         # Latest valid message per normalized source group: group_id -> (msg_ts, MemeItem)
         self._latest_items: dict[str, tuple[float, MemeItem]] = {}
+
+    @property
+    def short_text_filtered_count(self) -> int:
+        return self.daily_chat_filtered_count
 
     def matches_group(self, group_id: Any) -> bool:
         gid = _normalize_group_id(group_id)
@@ -384,6 +445,7 @@ class LocalOneBotSource(BaseSource):
         self_id: str = "",
         get_forward_msg: Optional[GetForwardMsgCallable] = None,
         get_image: Optional[GetImageCallable] = None,
+        llm_budget: Optional[list[int]] = None,
     ) -> Optional[MemeItem]:
         """Parse and record a source-group message as the latest candidate if valid."""
         if not self.enabled or not isinstance(msg_payload, dict):
@@ -424,6 +486,7 @@ class LocalOneBotSource(BaseSource):
             msg_payload,
             get_forward_msg=get_forward_msg,
             get_image=get_image,
+            llm_budget=llm_budget,
         )
         if item is None:
             return None
@@ -443,7 +506,7 @@ class LocalOneBotSource(BaseSource):
         get_forward_msg: Optional[GetForwardMsgCallable] = None,
         get_image: Optional[GetImageCallable] = None,
         self_id: str = "",
-        count: int = 20,
+        count: int = 50,
     ) -> list[MemeItem]:
         """Fetch recent history for each source group and keep the newest valid message."""
         if not self.enabled or get_group_msg_history is None:
@@ -495,6 +558,7 @@ class LocalOneBotSource(BaseSource):
                 return (t, seq, idx)
 
             indexed.sort(key=_sort_key, reverse=True)
+            llm_budget = [self.max_llm_checks_per_scan]
             for _, msg in indexed:
                 item = await self.capture_latest_message(
                     gid,
@@ -502,6 +566,7 @@ class LocalOneBotSource(BaseSource):
                     self_id=self_id,
                     get_forward_msg=get_forward_msg,
                     get_image=get_image,
+                    llm_budget=llm_budget,
                 )
                 if item is not None:
                     captured.append(item)
@@ -517,7 +582,7 @@ class LocalOneBotSource(BaseSource):
         get_forward_msg: Optional[GetForwardMsgCallable] = None,
         get_image: Optional[GetImageCallable] = None,
         self_id: str = "",
-        count: int = 20,
+        count: int = 50,
     ) -> Optional[MemeItem]:
         """Scan recent live history across source groups and return the newest unsent valid item."""
         if not self.enabled or get_group_msg_history is None:
@@ -570,6 +635,7 @@ class LocalOneBotSource(BaseSource):
                 return (t, seq, idx)
 
             indexed.sort(key=_sort_key, reverse=True)
+            llm_budget = [self.max_llm_checks_per_scan]
             for _, msg in indexed:
                 sender_id = _extract_sender_id_from_payload(msg)
                 if clean_self_id and sender_id and sender_id == clean_self_id:
@@ -598,6 +664,7 @@ class LocalOneBotSource(BaseSource):
                     msg,
                     get_forward_msg=get_forward_msg,
                     get_image=get_image,
+                    llm_budget=llm_budget,
                 )
                 if item is None:
                     continue
@@ -678,7 +745,9 @@ class LocalOneBotSource(BaseSource):
         if not isinstance(msg_payload, dict):
             return None
 
-        item = self._parse_onebot_message(group_id, message_id, msg_payload)
+        item = self._parse_onebot_message(
+            group_id, message_id, msg_payload, from_emoji_like=True
+        )
         if item is None:
             return None
 
@@ -692,20 +761,48 @@ class LocalOneBotSource(BaseSource):
         blocks: list[MemeBlock],
         text_parts: list[str],
         msg_payload: dict[str, Any],
+        *,
+        is_reply: bool = False,
+        has_mention: bool = False,
+        from_emoji_like: bool = False,
+        meme_verified: bool = False,
+        skip_chat_filter: bool = False,
     ) -> Optional[MemeItem]:
         if not blocks:
             return None
 
-        if self.media_only and not any(
-            b.type in ("image", "gif", "chat_record") for b in blocks
-        ):
-            return None
-
-        if text_parts:
-            combined_text = "\n".join(text_parts).strip()
-            has_non_text = any(b.type != "text" for b in blocks)
-            if not has_non_text and _is_plugin_command_text(combined_text):
+        has_media = has_non_text_content(blocks)
+        if not has_media and not skip_chat_filter:
+            combined_text = "\n".join(text_parts).strip() if text_parts else ""
+            if combined_text and _is_plugin_command_text(combined_text):
                 return None
+            if self.media_only:
+                return None
+            if not from_emoji_like and (self.filter_daily_chat or self.min_text_length > 0):
+                rule_res = evaluate_local_chat_rules(
+                    combined_text,
+                    min_length=self.min_text_length,
+                    is_reply=is_reply if self.filter_daily_chat else False,
+                    has_mention=has_mention if self.filter_daily_chat else False,
+                    check_chat_patterns=self.filter_daily_chat,
+                )
+                if rule_res.is_chat:
+                    self.daily_chat_filtered_count += 1
+                    logger.info(
+                        "Daily-chat rule skipped message %s in source group %s (%s)",
+                        message_id,
+                        group_id,
+                        rule_res.reason,
+                    )
+                    return None
+                if self.filter_daily_chat and is_heuristic_daily_chat(combined_text):
+                    self.daily_chat_filtered_count += 1
+                    logger.info(
+                        "Daily-chat heuristic skipped message %s in source group %s",
+                        message_id,
+                        group_id,
+                    )
+                    return None
 
         digest = hashlib.sha256(f"{group_id}:{message_id}".encode("utf-8")).hexdigest()[:24]
         summary = " ".join(text_parts)[:120]
@@ -719,6 +816,12 @@ class LocalOneBotSource(BaseSource):
         except (TypeError, ValueError, OSError):
             dt = datetime.now(timezone.utc)
 
+        if from_emoji_like:
+            origin_label = f"source_group:{group_id}:emoji_like"
+        elif meme_verified:
+            origin_label = f"source_group:{group_id}:meme_verified"
+        else:
+            origin_label = f"source_group:{group_id}"
         item = MemeItem(
             id=digest,
             source_type="local",
@@ -730,7 +833,7 @@ class LocalOneBotSource(BaseSource):
             score=100.0,
             attribution=MemeAttribution(
                 submitter_name="匿名群友",
-                origin_label=f"source_group:{group_id}",
+                origin_label=origin_label,
             ),
             published_at=dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             blocks=blocks,
@@ -847,7 +950,12 @@ class LocalOneBotSource(BaseSource):
         return out_nodes
 
     def _parse_onebot_message(
-        self, group_id: str, message_id: str, msg_payload: dict[str, Any]
+        self,
+        group_id: str,
+        message_id: str,
+        msg_payload: dict[str, Any],
+        *,
+        from_emoji_like: bool = False,
     ) -> Optional[MemeItem]:
         """Convert OneBot `get_msg` response into a privacy-scrubbed MemeItem (sync helper)."""
         segments = msg_payload.get("message")
@@ -855,6 +963,9 @@ class LocalOneBotSource(BaseSource):
             segments = [{"type": "text", "data": {"text": segments}}]
         if not isinstance(segments, list):
             return None
+
+        is_reply = _has_reply_segment(segments, msg_payload)
+        has_mention = _has_at_segment(segments, msg_payload)
 
         if self.filter_ads:
             ad_match = detect_ad_in_onebot_segments(
@@ -904,7 +1015,14 @@ class LocalOneBotSource(BaseSource):
             blocks.insert(0, MemeBlock(type="text", text="\n".join(text_parts)))
 
         return self._build_item_from_blocks(
-            group_id, message_id, blocks, text_parts, msg_payload
+            group_id,
+            message_id,
+            blocks,
+            text_parts,
+            msg_payload,
+            is_reply=is_reply,
+            has_mention=has_mention,
+            from_emoji_like=from_emoji_like,
         )
 
     async def _parse_onebot_message_async(
@@ -915,6 +1033,7 @@ class LocalOneBotSource(BaseSource):
         *,
         get_forward_msg: Optional[GetForwardMsgCallable] = None,
         get_image: Optional[GetImageCallable] = None,
+        llm_budget: Optional[list[int]] = None,
     ) -> Optional[MemeItem]:
         """Async parser supporting text, public HTTP image/gif (with OneBot cache), and merged forward cards."""
         segments = msg_payload.get("message")
@@ -922,6 +1041,9 @@ class LocalOneBotSource(BaseSource):
             segments = [{"type": "text", "data": {"text": segments}}]
         if not isinstance(segments, list):
             return None
+
+        is_reply = _has_reply_segment(segments, msg_payload)
+        has_mention = _has_at_segment(segments, msg_payload)
 
         # Pass 1: expand forward segments once and run ad filter BEFORE downloading any images.
         expanded_segments: list[Any] = []
@@ -1043,6 +1165,85 @@ class LocalOneBotSource(BaseSource):
         if text_parts:
             blocks.insert(0, MemeBlock(type="text", text="\n".join(text_parts)))
 
+        if not blocks:
+            return None
+
+        meme_verified = False
+        if not has_non_text_content(blocks):
+            combined_text = "\n".join(text_parts).strip() if text_parts else ""
+            if combined_text and _is_plugin_command_text(combined_text):
+                return None
+            if self.media_only:
+                return None
+            if self.filter_daily_chat or self.min_text_length > 0:
+                rule_res = evaluate_local_chat_rules(
+                    combined_text,
+                    min_length=self.min_text_length,
+                    is_reply=is_reply if self.filter_daily_chat else False,
+                    has_mention=has_mention if self.filter_daily_chat else False,
+                    check_chat_patterns=self.filter_daily_chat,
+                )
+                if rule_res.is_chat:
+                    self.daily_chat_filtered_count += 1
+                    logger.info(
+                        "Daily-chat rule skipped message %s in source group %s (%s)",
+                        message_id,
+                        group_id,
+                        rule_res.reason,
+                    )
+                    return None
+            if self.filter_daily_chat:
+                if self.chat_judge is not None:
+                    cached = self.chat_judge.get_cached_verdict(combined_text)
+                    if cached is not None:
+                        if cached[0]:
+                            self.daily_chat_filtered_count += 1
+                            logger.info(
+                                "Daily-chat cache skipped message %s in source group %s (%s)",
+                                message_id,
+                                group_id,
+                                cached[1],
+                            )
+                            return None
+                        meme_verified = True
+                    else:
+                        if llm_budget is not None and llm_budget[0] <= 0:
+                            return None
+                        if llm_budget is not None:
+                            llm_budget[0] -= 1
+                        llm_res = await self.chat_judge.judge_pure_text(
+                            combined_text,
+                            umo=f"aiocqhttp:GroupMessage:{group_id}",
+                        )
+                        if llm_res.is_chat:
+                            self.daily_chat_filtered_count += 1
+                            logger.info(
+                                "Daily-chat LLM skipped message %s in source group %s (%s)",
+                                message_id,
+                                group_id,
+                                llm_res.reason,
+                            )
+                            return None
+                        if llm_res.reason == "llm_meme":
+                            meme_verified = True
+                elif is_heuristic_daily_chat(combined_text):
+                    self.daily_chat_filtered_count += 1
+                    logger.info(
+                        "Daily-chat heuristic skipped message %s in source group %s",
+                        message_id,
+                        group_id,
+                    )
+                    return None
+
         return self._build_item_from_blocks(
-            group_id, message_id, blocks, text_parts, msg_payload
+            group_id,
+            message_id,
+            blocks,
+            text_parts,
+            msg_payload,
+            is_reply=is_reply,
+            has_mention=has_mention,
+            from_emoji_like=False,
+            meme_verified=meme_verified,
+            skip_chat_filter=True,
         )

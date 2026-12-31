@@ -148,10 +148,24 @@
                   <div class="check-row">
                     <label class="check-label"><input id="source-group-silent" type="checkbox">源群绝对禁言（只采集不发言）</label>
                     <label class="check-label"><input id="local-skip-stickers" type="checkbox">过滤 QQ 表情包（动画表情）</label>
+                    <label class="check-label"><input id="local-filter-daily-chat" type="checkbox">过滤日常聊天纯文字（规则 + LLM 仅留段子）</label>
                     <label class="check-label"><input id="local-media-only" type="checkbox">仅搬图片与合并转发（忽略纯文字）</label>
                     <label class="check-label"><input id="local-filter-ads" type="checkbox">过滤广告消息（淘宝/京东链接、口令与推广转发）</label>
                     <label class="check-label"><input id="qq-native-forward" type="checkbox">优先 QQ 原生合并转发</label>
                     <label class="check-label"><input id="official-hub-enabled" type="checkbox">启用官方公益 Hub</label>
+                  </div>
+
+                  <div id="min-text-length-field" class="field">
+                    <label for="local-min-text-length">纯文字段子最短有效字数</label>
+                    <input id="local-min-text-length" type="number" min="0" max="2000" step="1">
+                    <div class="preset-row" aria-label="快捷字数">
+                      <button class="preset-btn" type="button" data-min-len="0">不限</button>
+                      <button class="preset-btn" type="button" data-min-len="15">15 字</button>
+                      <button class="preset-btn" type="button" data-min-len="20">20 字（默认）</button>
+                      <button class="preset-btn" type="button" data-min-len="30">30 字</button>
+                      <button class="preset-btn" type="button" data-min-len="50">50 字</button>
+                    </div>
+                    <p class="muted">前置过滤短句与刷屏，达到字数的纯文字再由「本地规则 + AstrBot 已配置 LLM」识别日常聊天并屏蔽；图文同发与合并转发不受影响。</p>
                   </div>
 
                   <div id="ad-keywords-field" class="field">

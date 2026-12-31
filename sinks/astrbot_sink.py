@@ -380,6 +380,17 @@ class AstrBotSink:
         if item.title and not any(b.type == "video_link" and b.title == item.title for b in item.blocks):
             components.append(Plain(f"【{item.title}】\n"))
 
+        expected_image_blocks = sum(
+            1
+            for b in item.blocks
+            if b.type in ("image", "gif") and (b.url or b.media_id)
+        )
+        built_image_components = 0
+        has_other_rich_blocks = any(
+            b.type in ("chat_record", "video_link", "video_file")
+            for b in item.blocks
+        )
+
         for block in item.blocks:
             if block.type == "text" and block.text:
                 components.append(Plain(block.text))
@@ -393,6 +404,7 @@ class AstrBotSink:
                 )
                 if comp is not None:
                     components.append(comp)
+                    built_image_components += 1
             elif block.type == "chat_record":
                 if skip_chat_blocks:
                     continue
@@ -435,6 +447,13 @@ class AstrBotSink:
                 link = block.play_page_url or block.url
                 if link:
                     components.append(Plain(f"[视频] {link}"))
+
+        if (
+            expected_image_blocks > 0
+            and built_image_components == 0
+            and not has_other_rich_blocks
+        ):
+            return []
 
         if not components:
             return []

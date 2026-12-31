@@ -705,6 +705,7 @@ async def test_multiword_commands_quoted_submit_forward_and_notice_routing(
             "official_hub_enabled": True,
             "official_hub_url": origin,
             "local_onebot_groups": ["30001"],
+            "source_group_silent": False,
             "local_emoji_threshold": 2,
             "submit_user_cooldown_sec": 0,
             "submit_group_cooldown_sec": 0,

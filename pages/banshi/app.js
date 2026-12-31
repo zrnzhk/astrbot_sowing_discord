@@ -115,10 +115,14 @@ function renderStatus() {
   capState.dataset.tone = st.last_capture_error ? "error" : st.onebot_count > 0 ? "good" : "warn";
   const lastCap = timestamp(st.last_capture_at);
   const adFiltered = Number(st.ad_filtered_count) || 0;
-  const adSuffix = adFiltered > 0 ? ` · 已滤广告 ${adFiltered}` : "";
+  const chatFiltered = Number(st.daily_chat_filtered_count ?? st.short_text_filtered_count) || 0;
+  const filterParts = [];
+  if (adFiltered > 0) filterParts.push(`已滤广告 ${adFiltered}`);
+  if (chatFiltered > 0) filterParts.push(`已滤闲聊 ${chatFiltered}`);
+  const filterSuffix = filterParts.length ? ` · ${filterParts.join(" · ")}` : "";
   get("capture-detail").textContent = lastCap
-    ? `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0}${adSuffix} · 上次 ${dates.format(lastCap)}`
-    : `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0}${adSuffix} · 等待拉取`;
+    ? `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0}${filterSuffix} · 上次 ${dates.format(lastCap)}`
+    : `源群 ${st.source_count ?? 0} · OneBot ${st.onebot_count ?? 0}${filterSuffix} · 等待拉取`;
   const capErr = get("capture-error");
   capErr.textContent = st.last_capture_error || "";
   capErr.hidden = !st.last_capture_error;
@@ -248,6 +252,10 @@ function syncCaptureModeVisibility() {
   get("emoji-threshold-field").hidden = checked?.value !== "emoji_like";
 }
 
+function syncMediaOnlyVisibility() {
+  get("min-text-length-field").hidden = get("local-media-only").checked;
+}
+
 function syncAdFilterVisibility() {
   get("ad-keywords-field").hidden = !get("local-filter-ads").checked;
 }
@@ -263,12 +271,15 @@ function renderSettings() {
   get("emoji-threshold").value = String(cfg.local_emoji_threshold ?? 3);
   get("source-group-silent").checked = cfg.source_group_silent !== false;
   get("local-skip-stickers").checked = cfg.local_skip_stickers !== false;
+  get("local-filter-daily-chat").checked = cfg.local_filter_daily_chat !== false;
   get("local-media-only").checked = Boolean(cfg.local_media_only);
+  get("local-min-text-length").value = String(cfg.local_min_text_length ?? 20);
   get("local-filter-ads").checked = cfg.local_filter_ads !== false;
   get("ad-filter-keywords").value = (cfg.ad_filter_keywords ?? []).join("\n");
   get("qq-native-forward").checked = Boolean(cfg.qq_native_forward);
   get("official-hub-enabled").checked = Boolean(cfg.official_hub_enabled);
   syncCaptureModeVisibility();
+  syncMediaOnlyVisibility();
   syncAdFilterVisibility();
 }
 
@@ -448,12 +459,20 @@ groupForm.addEventListener("submit", (event) => {
 settingsForm.querySelectorAll('input[name="local_capture_mode"]').forEach((radio) => {
   radio.addEventListener("change", syncCaptureModeVisibility);
 });
+get("local-media-only").addEventListener("change", syncMediaOnlyVisibility);
 get("local-filter-ads").addEventListener("change", syncAdFilterVisibility);
 
-settingsForm.querySelectorAll(".preset-btn").forEach((btn) => {
+settingsForm.querySelectorAll(".preset-btn[data-interval]").forEach((btn) => {
   btn.addEventListener("click", () => {
     get("schedule-interval").value = btn.dataset.interval;
     get("settings-hint").textContent = "已填入预设，点击「保存设置」生效。";
+  });
+});
+
+settingsForm.querySelectorAll(".preset-btn[data-min-len]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    get("local-min-text-length").value = btn.dataset.minLen;
+    get("settings-hint").textContent = "已填入预设字数，点击「保存设置」生效。";
   });
 });
 
@@ -462,6 +481,7 @@ settingsForm.addEventListener("submit", (event) => {
   runAction(get("settings-controls"), "settings-message", "正在保存设置…", async () => {
     const deliveryMode = settingsForm.querySelector('input[name="delivery_mode"]:checked')?.value || "schedule";
     const captureMode = settingsForm.querySelector('input[name="local_capture_mode"]:checked')?.value || "latest";
+    const rawMinLen = get("local-min-text-length").value.trim();
     const payload = {
       delivery_mode: deliveryMode,
       local_capture_mode: captureMode,
@@ -470,7 +490,9 @@ settingsForm.addEventListener("submit", (event) => {
       local_emoji_threshold: Number(get("emoji-threshold").value || 3),
       source_group_silent: get("source-group-silent").checked,
       local_skip_stickers: get("local-skip-stickers").checked,
+      local_filter_daily_chat: get("local-filter-daily-chat").checked,
       local_media_only: get("local-media-only").checked,
+      local_min_text_length: rawMinLen === "" ? 20 : Number(rawMinLen),
       local_filter_ads: get("local-filter-ads").checked,
       ad_filter_keywords: get("ad-filter-keywords").value
         .split(/[\r\n,，;；]+/)

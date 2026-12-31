@@ -47,6 +47,9 @@ class AdminHandler:
         local_capture_mode: str = "latest",
         local_filter_ads: bool = True,
         ad_filter_keywords: Sequence[str] = (),
+        local_filter_daily_chat: bool = True,
+        local_media_only: bool = False,
+        local_min_text_length: int = 20,
     ):
         self.db = db
         self.air_reader = air_reader
@@ -58,6 +61,9 @@ class AdminHandler:
         self.local_capture_mode = local_capture_mode
         self.local_filter_ads = bool(local_filter_ads)
         self.ad_filter_keywords = [str(k).strip() for k in ad_filter_keywords if str(k).strip()]
+        self.local_filter_daily_chat = bool(local_filter_daily_chat)
+        self.local_media_only = bool(local_media_only)
+        self.local_min_text_length = max(0, int(local_min_text_length))
 
     @staticmethod
     def _requires_authorization(sub: str, rest: list[str]) -> bool:
@@ -151,10 +157,21 @@ class AdminHandler:
             if self.local_filter_ads
             else "关闭"
         )
+        if self.local_media_only:
+            chat_filter_state = "仅搬图片与合并转发（忽略所有纯文字）"
+        elif self.local_filter_daily_chat:
+            chat_filter_state = (
+                f"开启（规则 + LLM 识别，段子至少 {self.local_min_text_length} 字）"
+            )
+        elif self.local_min_text_length > 0:
+            chat_filter_state = f"仅字数过滤（至少 {self.local_min_text_length} 字）"
+        else:
+            chat_filter_state = "关闭"
         lines = [
             "=== 搬史 v2 史库状态 ===",
             f"投放模式：{mode_label} | 本地源群采集：{capture_label}",
             f"广告过滤：{ad_state}",
+            f"日常聊天过滤：{chat_filter_state}",
             f"本地缓存：{stats['cached_items']} 条（本群未发可用：{unsent} 条）",
             f"累计投递：{stats['sent_records']} 条 | 待上报反馈：{stats['pending_feedback']} 条",
             f"本群开关：{'开启' if cfg['enabled'] else '关闭'} | 读空气自动投放：{'开启' if cfg['ambient_enabled'] else '关闭'}",

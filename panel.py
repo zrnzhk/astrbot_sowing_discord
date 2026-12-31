@@ -87,9 +87,23 @@ class BanshiPanel:
             "schedule_interval_sec": self.plugin.schedule_interval_sec,
             "local_capture_mode": self.plugin.local_capture_mode,
             "source_group_silent": self.plugin.source_group_silent,
+            "local_filter_daily_chat": self.plugin.local_filter_daily_chat,
+            "local_media_only": self.plugin.local_media_only,
+            "local_min_text_length": self.plugin.local_min_text_length,
             "local_filter_ads": self.plugin.local_filter_ads,
+            "ad_filter_keywords": list(self.plugin.ad_filter_keywords),
             "ad_filtered_count": (
                 getattr(self.plugin.local_onebot_source, "ad_filtered_count", 0)
+                if self.plugin.local_onebot_source is not None
+                else 0
+            ),
+            "daily_chat_filtered_count": (
+                getattr(self.plugin.local_onebot_source, "daily_chat_filtered_count", 0)
+                if self.plugin.local_onebot_source is not None
+                else 0
+            ),
+            "short_text_filtered_count": (
+                getattr(self.plugin.local_onebot_source, "short_text_filtered_count", 0)
                 if self.plugin.local_onebot_source is not None
                 else 0
             ),
@@ -171,10 +185,25 @@ class BanshiPanel:
             if type(payload["local_skip_stickers"]) is not bool:
                 raise ValueError("过滤 QQ 表情包开关须为布尔值。")
             updates["local_skip_stickers"] = payload["local_skip_stickers"]
+        if "local_filter_daily_chat" in payload:
+            if type(payload["local_filter_daily_chat"]) is not bool:
+                raise ValueError("日常聊天过滤开关须为布尔值。")
+            updates["local_filter_daily_chat"] = payload["local_filter_daily_chat"]
         if "local_media_only" in payload:
             if type(payload["local_media_only"]) is not bool:
                 raise ValueError("仅搬图片与转发开关须为布尔值。")
             updates["local_media_only"] = payload["local_media_only"]
+        if "local_min_text_length" in payload:
+            raw_min_len = payload["local_min_text_length"]
+            if isinstance(raw_min_len, bool):
+                raise ValueError("纯文字最短字数须为整数。")
+            try:
+                min_len_val = int(raw_min_len)
+            except (TypeError, ValueError):
+                raise ValueError("纯文字最短字数须为整数。")
+            if not (0 <= min_len_val <= 2000):
+                raise ValueError("纯文字最短字数须在 0 到 2000 之间。")
+            updates["local_min_text_length"] = min_len_val
         if "local_filter_ads" in payload:
             if type(payload["local_filter_ads"]) is not bool:
                 raise ValueError("广告过滤开关须为布尔值。")

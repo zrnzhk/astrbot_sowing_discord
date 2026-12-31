@@ -43,11 +43,23 @@
     "hint": "默认开启。自动跳过收藏表情包、动画表情（sub_type != 0）、贴纸、斗图及商城表情，不将其当作搬运内容。",
     "default": true
   },
+  "local_filter_daily_chat": {
+    "description": "过滤源群日常聊天纯文字（保留段子/小作文）",
+    "type": "bool",
+    "hint": "默认开启。与屏蔽普通表情包一样，通过「本地对话规则 + AstrBot 已配置 LLM」自动跳过源群闲聊、接话、提问、@提及与纯文字引用回复，仅放行独立完整的搞笑段子/小作文（不影响图文同发消息与合并转发）。",
+    "default": true
+  },
   "local_media_only": {
     "description": "仅搬运图片与合并转发",
     "type": "bool",
     "hint": "开启后忽略源群中的纯文字水群消息，仅采集包含正常图片或合并转发聊天记录的消息。",
     "default": false
+  },
+  "local_min_text_length": {
+    "description": "本地源群纯文字最短有效字数",
+    "type": "int",
+    "hint": "默认 20 字。作为日常聊天过滤的快速前置字数门槛，自动跳过短句与刷屏（不影响图文同发）；设为 0 表示不做字数限制。",
+    "default": 20
   },
   "local_filter_ads": {
     "description": "过滤广告消息（淘宝/京东链接、口令与推广转发）",
