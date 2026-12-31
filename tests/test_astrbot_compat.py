@@ -24,6 +24,7 @@ from astrbot_compat import (
     MIN_ASTRBOT_VERSION,
     Node,
     Nodes,
+    PLUGIN_AUTHOR,
     PLUGIN_NAME,
     PLUGIN_REPO,
     PLUGIN_VERSION,
@@ -185,13 +186,14 @@ def test_metadata_yaml_declares_v430_marketplace_category() -> None:
     metadata = yaml.safe_load((root / "metadata.yaml").read_text(encoding="utf-8"))
     assert metadata["name"] == PLUGIN_NAME == "astrbot_sowing_discord"
     assert metadata["version"] == PLUGIN_VERSION == "2.0.4"
+    assert metadata["author"] == PLUGIN_AUTHOR == "zrnzhk"
     assert metadata["repo"] == PLUGIN_REPO
     assert metadata["category"] == "entertainment"
     assert metadata["category"] in RECOMMENDED_PLUGIN_CATEGORIES
     assert metadata["display_name"]
     assert metadata["short_desc"]
     assert metadata["astrbot_version"] == MIN_ASTRBOT_VERSION == ">=4.28.2"
-    assert metadata["social_link"]
+    assert metadata["social_link"] == "https://github.com/zrnzhk"
     assert isinstance(metadata["tags"], list) and metadata["tags"]
     assert isinstance(metadata["support_platforms"], list)
     for expected_plat in (
@@ -1019,7 +1021,7 @@ async def test_qq_official_passive_delivery_webp_transcode_url_defang_and_openid
                 is_authorized=False,
                 platform_name="qq_official",
             )
-            assert "banshi(.)ankaanka(.)org" in status_text
+            assert "github(.)com/zrnzhk/astrbot_sowing_discord" in status_text
             assert "https://" not in status_text
 
             unauth_text = plugin.admin_handler.handle(

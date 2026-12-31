@@ -9,7 +9,6 @@ from astrbot.api import logger
 
 try:
     from ..ambient.air_reader import AirReader
-    from ..astrbot_compat import detect_platform_type, format_public_url_for_platform
     from ..models.meme import MemeItem
     from ..pipeline.commentary import CommentaryGenerator
     from ..pipeline.dedup import Deduplicator
@@ -21,7 +20,6 @@ try:
     from ..storage.db import SowingDB
 except ImportError:
     from ambient.air_reader import AirReader
-    from astrbot_compat import detect_platform_type, format_public_url_for_platform
     from models.meme import MemeItem
     from pipeline.commentary import CommentaryGenerator
     from pipeline.dedup import Deduplicator
@@ -251,15 +249,9 @@ class ManualPullHandler:
                 if last_res is not None:
                     return last_res
                 hint = f"（标签：{clean_tag}）" if clean_tag else ""
-                platform = detect_platform_type(
-                    group_umo, context=getattr(self.sink, "context", None), event=event
-                )
-                portal_url = format_public_url_for_platform(
-                    "https://banshi.ankaanka.org", platform
-                )
                 return PullResult(
                     ok=False,
-                    message=f"史库暂时掏空了{hint}，稍后再试，或使用 /投稿 / 前往 {portal_url} 投喂新史吧~",
+                    message=f"史库暂时掏空了{hint}，等源群更新好活后再试吧~",
                 )
 
             res = await self.deliver_item(

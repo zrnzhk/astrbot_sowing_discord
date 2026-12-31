@@ -1,21 +1,20 @@
 name: astrbot_sowing_discord
 display_name: 搬史自动化
 category: entertainment
-short_desc: 零加群多源跨平台群聊搬史与读空气智能破冰插件（支持 OneBot、QQ官方Bot、TG、微信等）
+short_desc: QQ 源群定时自动搬运、搬史控制台、表情包/广告/日常闲聊智能过滤与多平台投递插件
 desc: >-
-  搬史自动化 2.0：零加群开箱即用的多源跨平台群聊搬史与读空气破冰插件。默认直连官方公益 Hub，
-  同时支持多 Hub 联邦、通用 RSS/Atom 与本地事件驱动源群；原生适配 QQ（OneBot v11 与 QQ 官方机器人
-  WebSocket/Webhook）、Telegram、Discord、个人微信、企业微信、飞书、KOOK 等多平台，内置五态「读空气」
-  冷场破冰、AI 简短锐评、本地自动脱敏投稿与匿名众包反馈闭环。
+  搬史自动化：支持 OneBot v11 源群实时/历史采集、搬史控制台 WebUI 热配置、源群绝对禁言保护、
+  QQ 动画表情过滤、电商广告/淘口令/小程序卡片屏蔽、两段式（本地规则 + AstrBot LLM）日常闲聊过滤、
+  QQ NT 图片缓存与原生合并转发，并兼容多 Hub 联邦、RSS/Atom、读空气破冰与多平台投递。
 help: |
   常用指令（QQ 官方机器人请在群内 @机器人 触发）：
-  - /来坨史 [标签]（别名 /搬史）：手动拉取一条本群未发过的好史（QQ 官方 Bot 自动复用被动回复零配额投递）
-  - /投稿 [标签/附言]：引用群消息或附带图文投稿至史库审核池（自动本地脱敏与去重早停）
+  - /来坨史 [标签]（别名 /搬史）：手动拉取一条本群未发过的搬运内容
+  - /投稿 [标签/附言]：引用群消息或附带图文投稿至 Hub 审核池
   - /烂史 [原因]：引用 Bot 搬运的消息点踩或匿名举报
   - /史库 <状态|开关|订阅|屏蔽|分级|读空气>：查看史库状态与按群热配置
   - WebUI 控制面板：扩展功能 → 搬史控制台
 version: 2.0.4
-author: Anka
+author: zrnzhk
 repo: https://github.com/zrnzhk/astrbot_sowing_discord
 astrbot_version: ">=4.28.2"
 support_platforms:
@@ -29,7 +28,7 @@ support_platforms:
   - lark
   - kook
   - satori
-social_link: https://github.com/anka-afk
+social_link: https://github.com/zrnzhk
 tags:
   - 搬史
   - 群聊娱乐

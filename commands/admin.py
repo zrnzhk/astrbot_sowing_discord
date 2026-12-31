@@ -139,8 +139,8 @@ class AdminHandler:
             quiet_hours=cfg["quiet_hours"],
             cooldown_sec=int(cfg["cooldown_sec"]),
         )
-        portal_url = format_public_url_for_platform(
-            "https://banshi.ankaanka.org", platform_name
+        repo_url = format_public_url_for_platform(
+            "https://github.com/zrnzhk/astrbot_sowing_discord", platform_name
         )
         mode_label = (
             f"定时模式（每 {self.schedule_interval_sec} 秒）"
@@ -178,7 +178,7 @@ class AdminHandler:
             f"本群分级上限：{_NSFW_LABELS.get(int(cfg['max_nsfw']), str(cfg['max_nsfw']))}",
             f"本群屏蔽标签：{', '.join(cfg['blocked_tags']) if cfg['blocked_tags'] else '无'}",
             f"当前读空气状态：{air.state.value}（{air.reason}）",
-            f"史库广场 & 网页投稿：{portal_url}",
+            f"项目主页：{repo_url}",
         ]
         if self.migration_report and self.migration_report.migrated:
             lines.append(f"【迁移提示】{self.migration_report.summary}")
