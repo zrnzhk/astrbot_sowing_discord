@@ -16,7 +16,7 @@ help: |
   - WebUI 控制面板：扩展功能 → 搬史控制台
 version: 2.0.4
 author: Anka
-repo: https://github.com/anka-afk/astrbot_sowing_discord
+repo: https://github.com/zrnzhk/astrbot_sowing_discord
 astrbot_version: ">=4.28.2"
 support_platforms:
   - aiocqhttp
